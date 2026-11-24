@@ -336,6 +336,11 @@ class WebLayerTest {
         .andExpect(jsonPath("$.code").value("validation.failed"))
         .andExpect(jsonPath("$.errors[0].field").value("n"))
         .andExpect(jsonPath("$.errors[0].code").value("typeMismatch"));
+    mvc.perform(get("/t/typed"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("validation.failed"))
+        .andExpect(jsonPath("$.errors[0].field").value("n"))
+        .andExpect(jsonPath("$.errors[0].code").value("required"));
   }
 
   @Test

@@ -166,9 +166,10 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   writes (`type`, `title`, `status`, `detail`, `instance`, `code`, `errors`, `requestId`,
   `traceId`) is dropped. Spring MVC's own errors keep their standard shape, except input the
   request carried wrongly: a failed `@Valid`, a `ConstraintViolationException`, an unreadable body,
-  or a body field, path variable or parameter of the wrong type or format is one 400 with `code`
+  a body field, path variable or parameter of the wrong type or format, or a missing required
+  parameter is one 400 with `code`
   `validation.failed` and, where a field is known, `errors[].field` (`cents`, `lines[0].qty`,
-  `errors[].code` `typeMismatch` for the type cases). Jackson's `ACCEPT_FLOAT_AS_INT` is off, so
+  `errors[].code` `typeMismatch` for the type cases, `required` for a missing parameter). Jackson's `ACCEPT_FLOAT_AS_INT` is off, so
   `5607.1` sent for an integer amount is that 400, never truncated to `5607`; a
   `Jackson2ObjectMapperBuilderCustomizer` bean named `persimmonJacksonCustomizer` replaces this. An unavailable
   dependency answers 503 `/problems/service-unavailable` instead of 500: a JDBC connection or

@@ -18,6 +18,7 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
@@ -30,7 +31,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  * 503 for an unavailable dependency (a JDBC connection or timeout failure, by type or by SQLState,
  * or Spring's data-access equivalents, anywhere in the cause chain) and the last-resort 500. Every 503 carries
  * {@code Retry-After}. Input the request carried wrongly (an invalid field, an unreadable body, a
- * mistyped field or parameter) is one 400 with code {@value Problems#VALIDATION_FAILED} and,
+ * mistyped field or parameter, a missing required parameter) is one 400 with code {@value Problems#VALIDATION_FAILED} and,
  * where a field is known, {@code errors[].field}.
  */
 @RestControllerAdvice
@@ -155,6 +156,13 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
       TypeMismatchException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
     return validationFailed(
         List.of(new FieldError(ex.getPropertyName(), "typeMismatch", "has the wrong type or format")), headers, request);
+  }
+
+  /** A required request parameter that is absent. */
+  @Override
+  protected ResponseEntity<Object> handleMissingServletRequestParameter(
+      MissingServletRequestParameterException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+    return validationFailed(List.of(new FieldError(ex.getParameterName(), "required", "is required")), headers, request);
   }
 
   private static String path(JsonMappingException ex) {
