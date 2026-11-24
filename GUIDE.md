@@ -189,7 +189,9 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`;
   its 503 carries the code the handler's own 503 would, `idempotency.unavailable` when none is configured).
 - `X-Request-Id` is read or generated and echoed; it is on the MDC for the request.
-- `persimmon-ddd-idempotency`: a client sends `Idempotency-Key` on an unsafe request; the first
+- `persimmon-ddd-idempotency`: a client sends `Idempotency-Key` on an unsafe request (to one of
+  `persimmon.ddd.idempotency.paths`, e.g. `/integration/**`, when listed; a route outside them
+  ignores the key, is never claimed or replayed, and needs no key under `require-key`); the first
   call runs, a retry with the same body replays the stored response with
   `Idempotent-Replayed: true` (its own `X-Request-Id`; a problem body keeps the first call's
   `requestId`), a different request (method, path, query, content type, body, and any header
@@ -388,6 +390,7 @@ Properties, with defaults:
 | `persimmon.ddd.idempotency.replayed-headers` | [] | response headers a replay carries besides `Content-Type`, `Location`, `ETag`, `Content-Language` |
 | `persimmon.ddd.idempotency.fingerprint-headers` | [] | request headers that are part of "the same request" (e.g. one that names who the call is for); another value, or absent instead of empty, under the same key is 422 |
 | `persimmon.ddd.idempotency.key-scope-headers` | [] | request headers that scope the key next to tenant and principal (e.g. caller and the party the call is for); another value, or absent instead of empty, is another key that runs |
+| `persimmon.ddd.idempotency.paths` | [] | path patterns the filter applies to (Spring MVC syntax, without the context path); none listed, every path |
 | `persimmon.ddd.idempotency.filter-order` | -90 | the filter's order; authentication must run before it for the key to be scoped by the principal |
 | `persimmon.ddd.web.unavailable.code` / `codes.<context>` | none / {} | `code` of a 503 for an unavailable dependency, per bounded context or for all |
 | `persimmon.ddd.tenancy.*` | off | section 9 |

@@ -123,7 +123,7 @@ class IdempotencyReleaseTest {
       throws Exception {
     IdempotencyFilter filter = new IdempotencyFilter(target,
         new IdempotencyProperties(true, "Idempotency-Key", Duration.ofHours(24), Duration.ofMinutes(1), false,
-            List.of("POST"), DataSize.ofKilobytes(1), List.of(), List.of(), List.of(), -90),
+            List.of("POST"), DataSize.ofKilobytes(1), List.of(), List.of(), List.of(), -90, List.of()),
         json, retention, List.of(), new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)), releases);
     MockHttpServletRequest request = new MockHttpServletRequest("POST", "/messages");
     request.addHeader("Idempotency-Key", "k-1");

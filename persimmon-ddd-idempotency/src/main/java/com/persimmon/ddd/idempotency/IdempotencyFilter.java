@@ -36,14 +36,18 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.server.PathContainer;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
- * A request with an {@code Idempotency-Key} runs once per (tenant, principal, key); declared
+ * A request with an {@code Idempotency-Key} to one of the configured {@code paths} (every path when
+ * none are) runs once per (tenant, principal, key); declared
  * {@code key-scope-headers} narrow the principal, so another value of one is another key. "The same
  * request" is the same method, path, query, content type, body and declared
  * {@code fingerprint-headers}. A retry of the same request gets the stored response; a different
@@ -74,6 +78,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final UnavailableDependencies unavailable;
   private final ReleaseQueue releases;
   private final UnavailableCodes unavailableCodes;
+  private final List<PathPattern> paths;
 
   /** JDBC unavailability only, 1s {@code Retry-After}; nothing drains its {@link ReleaseQueue}. */
   public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
@@ -102,13 +107,15 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     properties.replayedHeaders().forEach(h -> replayedHeaders.add(h.toLowerCase(Locale.ROOT)));
     this.fingerprintHeaders = normalized(properties.fingerprintHeaders());
     this.keyScopeHeaders = normalized(properties.keyScopeHeaders());
+    this.paths = properties.paths().stream().map(PathPatternParser.defaultInstance::parse).toList();
   }
 
   @Override
   protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
     String rawKey = request.getHeader(properties.header());
-    if (!methods.contains(request.getMethod().toUpperCase(Locale.ROOT)) || (rawKey == null || rawKey.isBlank()) && !properties.requireKey()) {
+    if (!methods.contains(request.getMethod().toUpperCase(Locale.ROOT)) || !inScope(request)
+        || (rawKey == null || rawKey.isBlank()) && !properties.requireKey()) {
       chain.doFilter(request, response);
       return;
     }
@@ -257,6 +264,14 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private static void logWriteFailure(String source, int status, Exception failure) {
     log.error("event=idempotency_response_write source={} outcome=error response_status={} error_type={}",
         source, status, failure.getClass().getName());
+  }
+
+  private boolean inScope(HttpServletRequest request) {
+    if (paths.isEmpty()) {
+      return true;
+    }
+    PathContainer path = PathContainer.parsePath(request.getRequestURI().substring(request.getContextPath().length()));
+    return paths.stream().anyMatch(pattern -> pattern.matches(path));
   }
 
   /** Lowercased, deduplicated, sorted: header order and case never matter. */

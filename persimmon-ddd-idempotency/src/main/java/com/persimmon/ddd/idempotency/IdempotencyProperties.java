@@ -26,4 +26,6 @@ public record IdempotencyProperties(
     /* Request headers that scope the key: another value of one is another key, which runs on its own. */
     @DefaultValue List<String> keyScopeHeaders,
     /* The filter's order. After Spring Security's filter chain (-100) by default, so the key is scoped by the authenticated principal; an app that authenticates in a filter of its own orders that filter before this. */
-    @DefaultValue("-90") int filterOrder) {}
+    @DefaultValue("-90") int filterOrder,
+    /* Path patterns (Spring MVC's syntax, e.g. /integration/**) the filter applies to, without the context path; none listed, every path. A request outside them passes through untouched, key or not, and require-key does not apply to it. */
+    @DefaultValue List<String> paths) {}
