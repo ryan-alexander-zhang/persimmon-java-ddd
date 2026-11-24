@@ -28,11 +28,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** A claim the store cannot take because it is unreachable is 503, before the handler runs. */
+/** A claim the store cannot take because it is unreachable is 503, before the handler runs; a blank unavailable-code takes the web module's code. */
 @SpringBootTest(properties = {
     "spring.datasource.url=jdbc:h2:mem:idem-unavailable;DB_CLOSE_DELAY=-1",
     "persimmon.ddd.web.unavailable.code=context.store-unavailable",
     "persimmon.ddd.web.unavailable.codes.payment=payment.store-unavailable",
+    "persimmon.ddd.idempotency.unavailable-code=",
     "persimmon.ddd.web.unavailable.retry-after=2s"})
 @AutoConfigureMockMvc
 class IdempotencyUnavailableTest {

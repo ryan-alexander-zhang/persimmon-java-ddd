@@ -54,8 +54,9 @@ import org.springframework.web.util.pattern.PathPatternParser;
  * request under the same key is 422; a retry
  * while the first is still running is 409. An expired pending claim returns 409 result-unknown
  * until its outcome is reconciled; it never permits automatic re-execution. A claim that fails
- * because the store is unavailable is 503 with {@code Retry-After} and the code the handler's own
- * 503 would carry ({@link UnavailableCodes}), {@code idempotency.unavailable} when none is configured.
+ * because the store is unavailable is 503 {@code idempotency.unavailable} with {@code Retry-After};
+ * {@code unavailable-code} names another code, or, blank, takes the one the handler's own 503 would
+ * carry ({@link UnavailableCodes}).
  * The filter mints each claim's token, so a claim that threw (it may have landed) and a release
  * that failed go to the {@link ReleaseQueue}, which retries them: the request was not handed on.
  * A failure to keep the handler's answer leaves the claim pending and still sends that answer. Responses of 429 and 5xx are not stored, so the client
@@ -151,9 +152,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       log.warn("event=idempotency_decision outcome=unavailable stage=claim error_type={} cause_type={}",
           e.getClass().getName(), cause.getClass().getName());
       response.setHeader(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());
-      String code = unavailableCodes.of(request);
-      problem(response, HttpStatus.SERVICE_UNAVAILABLE, "/problems/service-unavailable", code == null ? "idempotency.unavailable" : code,
-          UnavailableDependencies.DETAIL);
+      problem(response, HttpStatus.SERVICE_UNAVAILABLE, "/problems/service-unavailable", unavailableCode(request), UnavailableDependencies.DETAIL);
       return;
     }
     switch (claim) {
@@ -264,6 +263,14 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private static void logWriteFailure(String source, int status, Exception failure) {
     log.error("event=idempotency_response_write source={} outcome=error response_status={} error_type={}",
         source, status, failure.getClass().getName());
+  }
+
+  private String unavailableCode(HttpServletRequest request) {
+    String code = properties.unavailableCode();
+    if (code == null || code.isBlank()) {
+      code = unavailableCodes.of(request);
+    }
+    return code == null ? "idempotency.unavailable" : code;
   }
 
   private boolean inScope(HttpServletRequest request) {

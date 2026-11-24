@@ -186,8 +186,7 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   (`persimmon.ddd.web.unavailable.retry-after`, 1s). A `ProblemCustomizer`
   bean adds properties or response headers to every problem detail, the ones Spring MVC writes and
   the ones persimmon filters write before MVC (idempotency answers carry `code`
-  `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`;
-  its 503 carries the code the handler's own 503 would, `idempotency.unavailable` when none is configured).
+  `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`, `.unavailable`).
 - `X-Request-Id` is read or generated and echoed; it is on the MDC for the request.
 - `persimmon-ddd-idempotency`: a client sends `Idempotency-Key` on an unsafe request (to one of
   `persimmon.ddd.idempotency.paths`, e.g. `/integration/**`, when listed; a route outside them
@@ -222,9 +221,10 @@ the claim stays pending (in-progress, then result-unknown; a write that did land
 client still gets the handler's answer, never a substitute 500.
 Only a response explicitly rejected by `ResponseRetention`, or a claim that threw, releases the
 pending claim. A claim that fails because the store is unreachable (the same rule as the web
-module's 503) answers 503 with `Retry-After` before the handler runs, with the code the handler's
-own 503 would carry (`idempotency.unavailable` when none is configured); any other claim failure
-escapes as before.
+module's 503) answers `503 idempotency.unavailable` with `Retry-After` before the handler runs;
+`persimmon.ddd.idempotency.unavailable-code` names another code, or, set blank, takes the code the
+handler's own 503 would carry (`persimmon.ddd.web.unavailable.codes.<context>`, else `.code`).
+Any other claim failure escapes as before.
 
 0.1.3 moved the filter from `HIGHEST_PRECEDENCE + 40` to -90, after Spring Security. With Spring
 Security, keys stored before the upgrade were scoped to an empty principal, so a retry of such a
@@ -391,6 +391,7 @@ Properties, with defaults:
 | `persimmon.ddd.idempotency.fingerprint-headers` | [] | request headers that are part of "the same request" (e.g. one that names who the call is for); another value, or absent instead of empty, under the same key is 422 |
 | `persimmon.ddd.idempotency.key-scope-headers` | [] | request headers that scope the key next to tenant and principal (e.g. caller and the party the call is for); another value, or absent instead of empty, is another key that runs |
 | `persimmon.ddd.idempotency.paths` | [] | path patterns the filter applies to (Spring MVC syntax, without the context path); none listed, every path |
+| `persimmon.ddd.idempotency.unavailable-code` | `idempotency.unavailable` | code of the 503 for a claim the store cannot take; blank takes the web module's code for the request's context |
 | `persimmon.ddd.idempotency.filter-order` | -90 | the filter's order; authentication must run before it for the key to be scoped by the principal |
 | `persimmon.ddd.web.unavailable.code` / `codes.<context>` | none / {} | `code` of a 503 for an unavailable dependency, per bounded context or for all |
 | `persimmon.ddd.tenancy.*` | off | section 9 |
