@@ -7,6 +7,7 @@ import com.persimmon.ddd.idempotency.IdempotencyStore.Key;
 import com.persimmon.ddd.idempotency.IdempotencyStore.StoredResponse;
 import com.persimmon.ddd.web.ProblemCustomizer;
 import com.persimmon.ddd.web.Problems;
+import com.persimmon.ddd.web.UnavailableCodes;
 import com.persimmon.ddd.web.UnavailableDependencies;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ReadListener;
@@ -49,7 +50,8 @@ import org.springframework.web.util.ContentCachingResponseWrapper;
  * request under the same key is 422; a retry
  * while the first is still running is 409. An expired pending claim returns 409 result-unknown
  * until its outcome is reconciled; it never permits automatic re-execution. A claim that fails
- * because the store is unavailable is 503 {@code idempotency.unavailable} with {@code Retry-After}.
+ * because the store is unavailable is 503 with {@code Retry-After} and the code the handler's own
+ * 503 would carry ({@link UnavailableCodes}), {@code idempotency.unavailable} when none is configured.
  * The filter mints each claim's token, so a claim that threw (it may have landed) and a release
  * that failed go to the {@link ReleaseQueue}, which retries them: the request was not handed on.
  * A failure to keep the handler's answer leaves the claim pending and still sends that answer. Responses of 429 and 5xx are not stored, so the client
@@ -71,6 +73,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final List<String> keyScopeHeaders;
   private final UnavailableDependencies unavailable;
   private final ReleaseQueue releases;
+  private final UnavailableCodes unavailableCodes;
 
   /** JDBC unavailability only, 1s {@code Retry-After}; nothing drains its {@link ReleaseQueue}. */
   public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
@@ -81,6 +84,12 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
   public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
       List<ProblemCustomizer> customizers, UnavailableDependencies unavailable, ReleaseQueue releases) {
+    this(store, properties, json, retention, customizers, unavailable, releases, UnavailableCodes.fixed(null));
+  }
+
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
+      List<ProblemCustomizer> customizers, UnavailableDependencies unavailable, ReleaseQueue releases, UnavailableCodes unavailableCodes) {
+    this.unavailableCodes = unavailableCodes;
     this.unavailable = unavailable;
     this.releases = releases;
     this.store = store;
@@ -135,7 +144,9 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       log.warn("event=idempotency_decision outcome=unavailable stage=claim error_type={} cause_type={}",
           e.getClass().getName(), cause.getClass().getName());
       response.setHeader(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());
-      problem(response, HttpStatus.SERVICE_UNAVAILABLE, "/problems/service-unavailable", "idempotency.unavailable", UnavailableDependencies.DETAIL);
+      String code = unavailableCodes.of(request);
+      problem(response, HttpStatus.SERVICE_UNAVAILABLE, "/problems/service-unavailable", code == null ? "idempotency.unavailable" : code,
+          UnavailableDependencies.DETAIL);
       return;
     }
     switch (claim) {

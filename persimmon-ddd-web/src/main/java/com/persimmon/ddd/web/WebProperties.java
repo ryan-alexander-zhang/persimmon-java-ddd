@@ -1,6 +1,7 @@
 package com.persimmon.ddd.web;
 
 import java.time.Duration;
+import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
@@ -13,7 +14,10 @@ public record WebProperties(@DefaultValue RequestId requestId, @DefaultValue Una
 
   /**
    * A 503 problem: {@code Retry-After} in whole seconds, and the {@code code} a failure the handler
-   * recognises as an unavailable dependency carries (none by default).
+   * recognises as an unavailable dependency carries (none by default). {@code codes} names one per
+   * bounded context (the first package under the application's base package), keyed by context
+   * name; a context not named there gets {@code code}.
    */
-  public record Unavailable(@DefaultValue("1s") Duration retryAfter, String code) {}
+  public record Unavailable(
+      @DefaultValue("1s") Duration retryAfter, String code, @DefaultValue Map<String, String> codes) {}
 }

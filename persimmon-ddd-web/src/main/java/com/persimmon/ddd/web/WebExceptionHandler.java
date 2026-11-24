@@ -1,17 +1,22 @@
 package com.persimmon.ddd.web;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.core.ErrorCategory;
 import com.persimmon.ddd.core.ErrorCode;
+import jakarta.servlet.http.HttpServletRequest;
 import java.time.Duration;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -24,7 +29,9 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  * mapping from {@link ResponseEntityExceptionHandler}; this adds the domain, validation detail,
  * 503 for an unavailable dependency (a JDBC connection or timeout failure, by type or by SQLState,
  * or Spring's data-access equivalents, anywhere in the cause chain) and the last-resort 500. Every 503 carries
- * {@code Retry-After}.
+ * {@code Retry-After}. Input the request carried wrongly (an invalid field, an unreadable body, a
+ * mistyped field or parameter) is one 400 with code {@value Problems#VALIDATION_FAILED} and,
+ * where a field is known, {@code errors[].field}.
  */
 @RestControllerAdvice
 public class WebExceptionHandler extends ResponseEntityExceptionHandler {
@@ -32,17 +39,22 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
 
   private final Problems problems;
   private final UnavailableDependencies unavailable;
-  private final String unavailableCode;
+  private final UnavailableCodes unavailableCodes;
 
   public WebExceptionHandler(Problems problems) {
-    this(problems, new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)), null);
+    this(problems, new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)), UnavailableCodes.fixed(null));
   }
 
-  /** {@code unavailableCode}, when not null, is the code of a 503 for an unavailable dependency. */
+  /** {@code unavailableCode}, when not null, is the code of every 503 for an unavailable dependency. */
   public WebExceptionHandler(Problems problems, UnavailableDependencies unavailable, String unavailableCode) {
+    this(problems, unavailable, UnavailableCodes.fixed(unavailableCode));
+  }
+
+  /** {@code unavailableCodes} picks the code of a 503 for an unavailable dependency by the handler's context. */
+  public WebExceptionHandler(Problems problems, UnavailableDependencies unavailable, UnavailableCodes unavailableCodes) {
     this.problems = problems;
     this.unavailable = unavailable;
-    this.unavailableCode = unavailableCode;
+    this.unavailableCodes = unavailableCodes;
   }
 
   @ExceptionHandler(DomainException.class)
@@ -51,11 +63,11 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
   }
 
   @ExceptionHandler(Exception.class)
-  public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
+  public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex, HttpServletRequest request) {
     Throwable cause = unavailable.cause(ex);
     if (cause != null) {
       log.warn("event=dependency_unavailable error_type={} cause_type={}", ex.getClass().getName(), cause.getClass().getName());
-      return respond(problems.of(new DependencyUnavailable(unavailableCode)));
+      return respond(problems.of(new DependencyUnavailable(unavailableCodes.of(request))));
     }
     log.error("unhandled exception while serving a request; answering 500", ex);
     return respond(problems.of(HttpStatus.INTERNAL_SERVER_ERROR, null, List.of()));
@@ -124,10 +136,45 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
     return validationFailed(errors, headers, request);
   }
 
+  /** A malformed or missing body has no field; a value of the wrong type or format names its path ({@code lines[0].qty}). */
+  @Override
+  protected ResponseEntity<Object> handleHttpMessageNotReadable(
+      HttpMessageNotReadableException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+    if (ex.getCause() instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
+      FieldError error = mapping instanceof MismatchedInputException
+          ? new FieldError(path(mapping), "typeMismatch", "has the wrong type or format")
+          : new FieldError(path(mapping), "invalid", "is invalid");
+      return validationFailed(List.of(error), headers, request);
+    }
+    return new ResponseEntity<>(problems.invalid("Unreadable request body", List.of()), headers, HttpStatus.BAD_REQUEST);
+  }
+
+  /** A path variable, request parameter or header that does not convert to its declared type. */
+  @Override
+  protected ResponseEntity<Object> handleTypeMismatch(
+      TypeMismatchException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+    return validationFailed(
+        List.of(new FieldError(ex.getPropertyName(), "typeMismatch", "has the wrong type or format")), headers, request);
+  }
+
+  private static String path(JsonMappingException ex) {
+    StringBuilder path = new StringBuilder();
+    for (JsonMappingException.Reference reference : ex.getPath()) {
+      if (reference.getFieldName() != null) {
+        if (!path.isEmpty()) {
+          path.append('.');
+        }
+        path.append(reference.getFieldName());
+      } else if (reference.getIndex() >= 0) {
+        path.append('[').append(reference.getIndex()).append(']');
+      }
+    }
+    return path.toString();
+  }
+
   private ResponseEntity<Object> validationFailed(
       List<FieldError> errors, HttpHeaders headers, WebRequest request) {
-    ProblemDetail body = problems.of(HttpStatus.BAD_REQUEST, "Validation failed", errors);
-    return new ResponseEntity<>(body, headers, HttpStatus.BAD_REQUEST);
+    return new ResponseEntity<>(problems.invalid("Validation failed", errors), headers, HttpStatus.BAD_REQUEST);
   }
 
   /** Stamps the request id on the problem details Spring builds for its own exceptions. */

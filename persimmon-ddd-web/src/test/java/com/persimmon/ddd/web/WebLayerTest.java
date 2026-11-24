@@ -16,6 +16,7 @@ import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.core.ErrorCategory;
 import com.persimmon.ddd.core.ErrorCode;
 import com.persimmon.ddd.core.IllegalStateTransitionException;
+import com.persimmon.ddd.web.payment.PaymentStore;
 import jakarta.validation.ConstraintViolationException;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
@@ -31,6 +32,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -44,7 +46,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 @SpringBootTest(properties = {
     "persimmon.ddd.web.unavailable.code=test.store-unavailable",
-    "persimmon.ddd.web.unavailable.retry-after=2500ms"})
+    "persimmon.ddd.web.unavailable.retry-after=2500ms",
+    "persimmon.ddd.web.unavailable.codes.payment=payment.store-unavailable"})
 @AutoConfigureMockMvc
 class WebLayerTest {
   @Autowired MockMvc mvc;
@@ -73,11 +76,16 @@ class WebLayerTest {
 
   record Body(@NotBlank String name) {}
 
+  record Line(int qty) {}
+
+  record Amount(long cents, List<Line> lines) {}
+
   record Violation(String rule, String detail) {}
 
   @SpringBootConfiguration
   @EnableAutoConfiguration
   @RestController
+  @Import(PaymentStore.class)
   static class App {
     @Bean
     ProblemCatalog catalog() {
@@ -187,6 +195,12 @@ class WebLayerTest {
     @PostMapping("/t/valid")
     void valid(@Valid @RequestBody Body body) {}
 
+    @PostMapping("/t/amount")
+    void amount(@RequestBody Amount amount) {}
+
+    @GetMapping("/t/typed")
+    void typed(@RequestParam int n) {}
+
     @GetMapping("/t/param")
     void param(@RequestParam @NotBlank String q) {}
 
@@ -286,15 +300,50 @@ class WebLayerTest {
     mvc.perform(post("/t/valid").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\" \"}"))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.detail").value("Validation failed"))
+        .andExpect(jsonPath("$.code").value("validation.failed"))
         .andExpect(jsonPath("$.errors[0].field").value("name"))
         .andExpect(jsonPath("$.errors[0].code").value("NotBlank"))
         .andExpect(jsonPath("$.requestId").value(notNullValue()));
     mvc.perform(get("/t/param").param("q", " "))
         .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("validation.failed"))
         .andExpect(jsonPath("$.errors[0].field").value("q"));
     mvc.perform(get("/t/violation"))
         .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("validation.failed"))
         .andExpect(jsonPath("$.detail").value("Validation failed"));
+  }
+
+  @Test
+  void unreadableOrMistypedInputIsTheSameCodedAnswerNamingTheField() throws Exception {
+    mvc.perform(post("/t/amount").contentType(MediaType.APPLICATION_JSON).content("{\"cents\":5607.1}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("validation.failed"))
+        .andExpect(jsonPath("$.errors[0].field").value("cents"))
+        .andExpect(jsonPath("$.errors[0].code").value("typeMismatch"))
+        .andExpect(jsonPath("$.requestId").value(notNullValue()))
+        .andExpect(header().string("X-Source", "app"));
+    mvc.perform(post("/t/amount").contentType(MediaType.APPLICATION_JSON).content("{\"cents\":1,\"lines\":[{\"qty\":\"x\"}]}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errors[0].field").value("lines[0].qty"));
+    mvc.perform(post("/t/amount").contentType(MediaType.APPLICATION_JSON).content("{"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("validation.failed"))
+        .andExpect(jsonPath("$.detail").value("Unreadable request body"))
+        .andExpect(jsonPath("$.errors").doesNotExist());
+    mvc.perform(get("/t/typed").param("n", "abc"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value("validation.failed"))
+        .andExpect(jsonPath("$.errors[0].field").value("n"))
+        .andExpect(jsonPath("$.errors[0].code").value("typeMismatch"));
+  }
+
+  @Test
+  void aContextNamedUnderCodesGetsItsOwnUnavailableCode() throws Exception {
+    mvc.perform(post("/payment/store-down"))
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(header().string("Retry-After", "3"))
+        .andExpect(jsonPath("$.code").value("payment.store-unavailable"));
   }
 
   @Test

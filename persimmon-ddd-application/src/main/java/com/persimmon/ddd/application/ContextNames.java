@@ -1,4 +1,4 @@
-package com.persimmon.ddd.outbox;
+package com.persimmon.ddd.application;
 
 import java.util.List;
 

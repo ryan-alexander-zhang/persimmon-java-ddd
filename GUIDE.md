@@ -164,7 +164,13 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   `throw new DomainException(code, "...").with("field", "country").with("rules", List.of("BR-36"))`
   (strings, numbers, booleans, lists, maps, records). A property named like a member the framework
   writes (`type`, `title`, `status`, `detail`, `instance`, `code`, `errors`, `requestId`,
-  `traceId`) is dropped. Spring MVC's own errors keep their standard shape. An unavailable
+  `traceId`) is dropped. Spring MVC's own errors keep their standard shape, except input the
+  request carried wrongly: a failed `@Valid`, a `ConstraintViolationException`, an unreadable body,
+  or a body field, path variable or parameter of the wrong type or format is one 400 with `code`
+  `validation.failed` and, where a field is known, `errors[].field` (`cents`, `lines[0].qty`,
+  `errors[].code` `typeMismatch` for the type cases). Jackson's `ACCEPT_FLOAT_AS_INT` is off, so
+  `5607.1` sent for an integer amount is that 400, never truncated to `5607`; a
+  `Jackson2ObjectMapperBuilderCustomizer` bean named `persimmonJacksonCustomizer` replaces this. An unavailable
   dependency answers 503 `/problems/service-unavailable` instead of 500: a JDBC connection or
   timeout failure (`SQLTransientConnectionException`, `SQLNonTransientConnectionException`,
   `SQLTimeoutException`, or any `SQLException` whose SQLState is class `08` or PostgreSQL's
@@ -172,20 +178,27 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   `CannotGetJdbcConnectionException`), `TransientDataAccessResourceException`,
   `QueryTimeoutException`, `CannotCreateTransactionException`, anywhere in the cause chain or, for a
   `TransactionSystemException` from a failed rollback, in its application exception's chain. It
-  carries `persimmon.ddd.web.unavailable.code` when set and is logged at WARN with class names
-  only. Throw a `DomainException` whose code has `ErrorCategory.UNAVAILABLE` for other
+  carries `persimmon.ddd.web.unavailable.codes.<context>` for the bounded context of the handler
+  the request maps to (the first package under the application's base package), else
+  `persimmon.ddd.web.unavailable.code` when set, and is logged at WARN with class names only. Throw a `DomainException` whose code has `ErrorCategory.UNAVAILABLE` for other
   dependencies (an upstream API). Every 503 carries `Retry-After`
   (`persimmon.ddd.web.unavailable.retry-after`, 1s). A `ProblemCustomizer`
   bean adds properties or response headers to every problem detail, the ones Spring MVC writes and
   the ones persimmon filters write before MVC (idempotency answers carry `code`
-  `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`, `.unavailable`).
+  `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`;
+  its 503 carries the code the handler's own 503 would, `idempotency.unavailable` when none is configured).
 - `X-Request-Id` is read or generated and echoed; it is on the MDC for the request.
 - `persimmon-ddd-idempotency`: a client sends `Idempotency-Key` on an unsafe request; the first
   call runs, a retry with the same body replays the stored response with
   `Idempotent-Replayed: true` (its own `X-Request-Id`; a problem body keeps the first call's
   `requestId`), a different request (method, path, query, content type, body, and any header
   named in `persimmon.ddd.idempotency.fingerprint-headers`) is 422, a concurrent duplicate is 409.
-  A key is unique per tenant and principal; headers named in `key-scope-headers` narrow it further,
+  A key is unique per tenant and principal, so another caller reusing a key runs its own request
+  (and meets its own authorization) instead of getting the first caller's answer. The principal is
+  the request's when the filter runs (`persimmon.ddd.idempotency.filter-order`, -90: after Spring
+  Security's filter chain at -100). An app that authenticates in a filter of its own orders it
+  before -90; one that authenticates later (a `HandlerInterceptor`) names its credential header in
+  `key-scope-headers`. Headers named in `key-scope-headers` narrow it further,
   so the same key under another value of one (or absent instead of empty) is a separate call that
   runs. Then the `principal` column holds a SHA-256 of the principal and those headers instead of
   the principal; no migration, and the key keeps its 255 characters. Declaring or changing the list
@@ -206,8 +219,14 @@ the claim stays pending (in-progress, then result-unknown; a write that did land
 client still gets the handler's answer, never a substitute 500.
 Only a response explicitly rejected by `ResponseRetention`, or a claim that threw, releases the
 pending claim. A claim that fails because the store is unreachable (the same rule as the web
-module's 503) answers `503 idempotency.unavailable` with `Retry-After` before the handler runs; any
-other claim failure escapes as before.
+module's 503) answers 503 with `Retry-After` before the handler runs, with the code the handler's
+own 503 would carry (`idempotency.unavailable` when none is configured); any other claim failure
+escapes as before.
+
+0.1.3 moved the filter from `HIGHEST_PRECEDENCE + 40` to -90, after Spring Security. With Spring
+Security, keys stored before the upgrade were scoped to an empty principal, so a retry of such a
+call under its principal runs again; drain keyed traffic across the upgrade, or set
+`filter-order` back to -2147483608 until the old keys expire (`ttl`).
 
 The filter mints each claim's token, so a claim that threw (its row may have landed after all)
 and a release that failed are queued and retried every `persimmon.ddd.idempotency.release-delay`
@@ -368,6 +387,8 @@ Properties, with defaults:
 | `persimmon.ddd.idempotency.replayed-headers` | [] | response headers a replay carries besides `Content-Type`, `Location`, `ETag`, `Content-Language` |
 | `persimmon.ddd.idempotency.fingerprint-headers` | [] | request headers that are part of "the same request" (e.g. one that names who the call is for); another value, or absent instead of empty, under the same key is 422 |
 | `persimmon.ddd.idempotency.key-scope-headers` | [] | request headers that scope the key next to tenant and principal (e.g. caller and the party the call is for); another value, or absent instead of empty, is another key that runs |
+| `persimmon.ddd.idempotency.filter-order` | -90 | the filter's order; authentication must run before it for the key to be scoped by the principal |
+| `persimmon.ddd.web.unavailable.code` / `codes.<context>` | none / {} | `code` of a 503 for an unavailable dependency, per bounded context or for all |
 | `persimmon.ddd.tenancy.*` | off | section 9 |
 | `persimmon.ddd.flyway.enabled` | true | |
 

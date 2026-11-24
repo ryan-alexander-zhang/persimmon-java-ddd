@@ -1,20 +1,28 @@
 package com.persimmon.ddd.web;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.persimmon.ddd.application.ContextNames;
 import jakarta.validation.ConstraintViolationException;
 import java.time.Duration;
+import java.util.List;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.AutoConfigurationPackages;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication.Type;
+import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.core.env.Environment;
 import org.springframework.util.ClassUtils;
+import org.springframework.web.servlet.HandlerMapping;
 
 @AutoConfiguration
 @ConditionalOnWebApplication(type = Type.SERVLET)
@@ -36,11 +44,35 @@ public class WebAutoConfiguration {
     return new UnavailableDependencies(t -> false, t -> null, retryAfter);
   }
 
+  /** Bounded contexts are the first package under the application's base packages; the deployable's name for anything else. */
+  @Bean
+  @ConditionalOnMissingBean
+  public ContextNames persimmonContextNames(BeanFactory beanFactory, Environment env) {
+    return new ContextNames(
+        AutoConfigurationPackages.has(beanFactory) ? AutoConfigurationPackages.get(beanFactory) : List.of(),
+        env.getProperty("spring.application.name", "persimmon"));
+  }
+
+  @Bean
+  @ConditionalOnMissingBean
+  public UnavailableCodes persimmonUnavailableCodes(
+      WebProperties properties, ContextNames contexts, ObjectProvider<HandlerMapping> mappings) {
+    WebProperties.Unavailable unavailable = properties.unavailable();
+    return new UnavailableCodes(unavailable.code(), unavailable.codes(), contexts, () -> mappings.orderedStream().toList());
+  }
+
   @Bean
   @ConditionalOnMissingBean
   public WebExceptionHandler persimmonWebExceptionHandler(
-      Problems problems, UnavailableDependencies unavailable, WebProperties properties) {
-    return new WebExceptionHandler(problems, unavailable, properties.unavailable().code());
+      Problems problems, UnavailableDependencies unavailable, UnavailableCodes codes) {
+    return new WebExceptionHandler(problems, unavailable, codes);
+  }
+
+  /** A fraction sent for an integer (an amount in cents) is a 400, never silently truncated. */
+  @Bean
+  @ConditionalOnMissingBean(name = "persimmonJacksonCustomizer")
+  public Jackson2ObjectMapperBuilderCustomizer persimmonJacksonCustomizer() {
+    return builder -> builder.featuresToDisable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
   }
 
   @Bean

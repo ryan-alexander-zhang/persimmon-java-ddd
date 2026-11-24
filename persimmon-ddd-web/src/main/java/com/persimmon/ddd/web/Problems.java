@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.slf4j.MDC;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 
@@ -22,6 +23,9 @@ public final class Problems {
   /** Members the framework writes; an exception property of the same name is dropped. */
   private static final Set<String> RESERVED =
       Set.of("type", "title", "status", "detail", "instance", "code", "errors", "requestId", "traceId");
+
+  /** The code of every 400 for input the request carried wrongly: invalid, unreadable or mistyped. */
+  public static final String VALIDATION_FAILED = "validation.failed";
 
   private final Map<String, ProblemDescriptor> overrides = new HashMap<>();
 
@@ -56,6 +60,13 @@ public final class Problems {
       problem.setProperty("errors", errors);
     }
     return stamp(problem);
+  }
+
+  /** A 400 with code {@value #VALIDATION_FAILED}, listing the fields at fault when known. */
+  public ProblemDetail invalid(String detail, List<FieldError> errors) {
+    ProblemDetail problem = of(HttpStatus.BAD_REQUEST, detail, errors);
+    problem.setProperty("code", VALIDATION_FAILED);
+    return problem;
   }
 
   /** Adds the current request id and trace id, when the filters and observability set them. */

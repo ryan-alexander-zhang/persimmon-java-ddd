@@ -23,6 +23,11 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import com.persimmon.ddd.web.ProblemCustomizer;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
+import java.security.Principal;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -68,6 +73,26 @@ class IdempotencyTest {
       };
     }
 
+    /** Authenticates as Spring Security's filter chain would, at its default order: the principal is X-User. */
+    @Bean
+    FilterRegistrationBean<OncePerRequestFilter> authentication() {
+      FilterRegistrationBean<OncePerRequestFilter> registration = new FilterRegistrationBean<>(new OncePerRequestFilter() {
+        @Override
+        protected void doFilterInternal(HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response,
+            jakarta.servlet.FilterChain chain) throws jakarta.servlet.ServletException, java.io.IOException {
+          String user = request.getHeader("X-User");
+          chain.doFilter(user == null ? request : new HttpServletRequestWrapper(request) {
+            @Override
+            public Principal getUserPrincipal() {
+              return () -> user;
+            }
+          }, response);
+        }
+      });
+      registration.setOrder(-100);
+      return registration;
+    }
+
     @Bean
     ResponseRetention retention() {
       return response -> ResponseRetention.DEFAULT.retain(response)
@@ -106,6 +131,19 @@ class IdempotencyTest {
         .andExpect(jsonPath("$.id").value(1));
     assertEquals(1, app.payments.get());
     mvc.perform(pay(null, "{\"amount\":10}")).andExpect(jsonPath("$.id").value(2));
+  }
+
+  @Test
+  void anotherCallerReusingAKeyRunsAsItsOwnRequestAndNeverGetsTheFirstCallersAnswer() throws Exception {
+    mvc.perform(pay("k-shared", "{\"amount\":10}").header("X-User", "alice")).andExpect(status().isCreated());
+    mvc.perform(pay("k-shared", "{\"amount\":10}").header("X-User", "mallory"))
+        .andExpect(status().isCreated())
+        .andExpect(header().doesNotExist("Idempotent-Replayed"))
+        .andExpect(jsonPath("$.id").value(2));
+    mvc.perform(pay("k-shared", "{\"amount\":10}").header("X-User", "alice"))
+        .andExpect(header().string("Idempotent-Replayed", "true"))
+        .andExpect(jsonPath("$.id").value(1));
+    assertEquals(2, app.payments.get());
   }
 
   @Test

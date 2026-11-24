@@ -2,6 +2,7 @@ package com.persimmon.ddd.idempotency;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.persimmon.ddd.web.ProblemCustomizer;
+import com.persimmon.ddd.web.UnavailableCodes;
 import com.persimmon.ddd.web.UnavailableDependencies;
 import java.time.Clock;
 import java.time.Duration;
@@ -17,7 +18,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplicat
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
-import org.springframework.core.Ordered;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -46,12 +46,14 @@ public class IdempotencyAutoConfiguration {
   @ConditionalOnMissingBean(name = "persimmonIdempotencyFilter")
   public FilterRegistrationBean<IdempotencyFilter> persimmonIdempotencyFilter(
       IdempotencyStore store, IdempotencyProperties properties, ObjectProvider<ObjectMapper> json, ObjectProvider<ResponseRetention> retention,
-      ObjectProvider<ProblemCustomizer> customizers, ObjectProvider<UnavailableDependencies> unavailable, ReleaseQueue releases) {
+      ObjectProvider<ProblemCustomizer> customizers, ObjectProvider<UnavailableDependencies> unavailable, ReleaseQueue releases,
+      ObjectProvider<UnavailableCodes> unavailableCodes) {
     FilterRegistrationBean<IdempotencyFilter> registration = new FilterRegistrationBean<>(new IdempotencyFilter(
         store, properties, json.getIfAvailable(ObjectMapper::new), retention.getIfAvailable(() -> ResponseRetention.DEFAULT),
         customizers.orderedStream().toList(),
-        unavailable.getIfAvailable(() -> new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1))), releases));
-    registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 40);
+        unavailable.getIfAvailable(() -> new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1))), releases,
+        unavailableCodes.getIfAvailable(() -> UnavailableCodes.fixed(null))));
+    registration.setOrder(properties.filterOrder());
     return registration;
   }
 
