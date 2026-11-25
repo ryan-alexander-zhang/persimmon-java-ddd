@@ -8,6 +8,7 @@ import com.persimmon.ddd.application.CommandContext;
 import com.persimmon.ddd.application.ContextNames;
 import com.persimmon.ddd.application.EventEnvelope;
 import com.persimmon.ddd.application.IntegrationEvent;
+import com.persimmon.ddd.application.ManagesOwnTransactions;
 import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.application.TenantId;
 import java.time.Clock;
@@ -37,7 +38,9 @@ import org.springframework.util.ClassUtils;
  * for; registered upcasters move an older payload to the newest version first. A broker module
  * hands records it received to {@link #dispatch} too, so both legs deliver the same way. A
  * scheduled command row is sent on the command bus under the same guard, recorded for the
- * command's context, as a child of the context that scheduled it.
+ * command's context, as a child of the context that scheduled it. A {@link ManagesOwnTransactions}
+ * command holds no transaction while its handler runs: the inbox is read before and recorded after,
+ * each in a short transaction of its own, so a crash in between delivers it again.
  */
 public class InProcessOutboxDispatcher implements OutboxDispatcher {
   private final ApplicationContext application;
@@ -101,7 +104,12 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
         throw new PermanentDispatchException("unreadable payload of " + message.eventId() + ": " + e);
       }
       CommandContext cause = new CommandContext(message.eventId(), message.correlationId(), message.causationId());
-      onceUnderTenant(contexts.of(type.getName()), message, () -> commands.send(command, cause));
+      String consumer = contexts.of(type.getName());
+      if (command instanceof ManagesOwnTransactions) {
+        atLeastOnceUnderTenant(consumer, message, () -> commands.send(command, cause));
+      } else {
+        onceUnderTenant(consumer, message, () -> commands.send(command, cause));
+      }
       return;
     }
     Class<? extends IntegrationEvent> type =
@@ -148,6 +156,19 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
                     delivery.run();
                   }
                 }));
+  }
+
+  /** Under the row's tenant, outside any transaction; the inbox is read before and recorded after, so a crash in between runs it again. */
+  private void atLeastOnceUnderTenant(String consumer, OutboxMessage message, Runnable delivery) {
+    TenantContext.runAs(
+        new TenantId(message.tenantId()),
+        () -> {
+          if (Boolean.TRUE.equals(transactions.execute(status -> store.seen(consumer, message.source(), message.eventId())))) {
+            return;
+          }
+          delivery.run();
+          transactions.executeWithoutResult(status -> store.seenBefore(consumer, message.source(), message.eventId(), clock.instant()));
+        });
   }
 
   /** The listeners of {@code EventEnvelope<delivered>}, grouped by context in name order, ordered within one. Looked up per delivery, so a listener registered late is not missed. */

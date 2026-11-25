@@ -3,9 +3,10 @@ package com.persimmon.ddd.spring;
 import com.persimmon.ddd.application.Command;
 import com.persimmon.ddd.application.CommandContext;
 import com.persimmon.ddd.application.CommandInterceptor;
+import com.persimmon.ddd.application.ManagesOwnTransactions;
 import com.persimmon.ddd.application.UnitOfWork;
 
-/** Innermost: the handler runs inside one unit of work. */
+/** Innermost: the handler runs inside one unit of work, except a {@link ManagesOwnTransactions} command's. */
 public class TransactionCommandInterceptor implements CommandInterceptor {
   public static final int ORDER = 200;
 
@@ -17,7 +18,7 @@ public class TransactionCommandInterceptor implements CommandInterceptor {
 
   @Override
   public <R> R intercept(Command<R> command, CommandContext context, Invocation<R> invocation) {
-    return unitOfWork.execute(invocation::proceed);
+    return command instanceof ManagesOwnTransactions ? invocation.proceed() : unitOfWork.execute(invocation::proceed);
   }
 
   @Override

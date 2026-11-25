@@ -15,6 +15,7 @@ import com.persimmon.ddd.application.EventEnvelope;
 import com.persimmon.ddd.application.EventType;
 import com.persimmon.ddd.application.IntegrationEvent;
 import com.persimmon.ddd.application.IntegrationEvents;
+import com.persimmon.ddd.application.ManagesOwnTransactions;
 import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.application.TenantId;
 import com.persimmon.ddd.outbox.billing.BillingListener;
@@ -43,6 +44,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
@@ -63,13 +65,32 @@ public class OutboxTest {
 
   record RenamedLater(String orderId) implements Command<Void> {}
 
+  @CommandType("payment.LookUpCharge")
+  record LookUpCharge(String chargeId) implements Command<Void>, ManagesOwnTransactions {}
+
   @SpringBootConfiguration
   @EnableAutoConfiguration
   static class App implements CommandHandler<CancelOrder, Void> {
     final List<EventEnvelope<OrderPlaced>> received = new ArrayList<>();
     final List<TenantId> tenants = new ArrayList<>();
     final List<CommandContext> cancelled = new ArrayList<>();
+    /** Per look-up: whether a transaction or a bound connection surrounded its handler. */
+    final List<Boolean> lookUpsHeldSomething = new ArrayList<>();
     RuntimeException failWith;
+    RuntimeException lookUpFailsWith;
+
+    @Bean
+    CommandHandler<LookUpCharge, Void> lookUpHandler(TransactionTemplate own, IntegrationEvents events) {
+      return (command, context) -> {
+        lookUpsHeldSomething.add(TransactionSynchronizationManager.isActualTransactionActive()
+            || !TransactionSynchronizationManager.getResourceMap().isEmpty());
+        if (lookUpFailsWith != null) {
+          throw lookUpFailsWith;
+        }
+        own.executeWithoutResult(s -> events.publish(new OrderShipped(command.chargeId()), context));
+        return null;
+      };
+    }
 
     @Override
     public Void handle(CancelOrder command, CommandContext context) {
@@ -124,6 +145,8 @@ public class OutboxTest {
     app.received.clear();
     app.tenants.clear();
     app.cancelled.clear();
+    app.lookUpsHeldSomething.clear();
+    app.lookUpFailsWith = null;
     billing.invoiced.clear();
     inventory.reserved.clear();
     inventory.failWith = null;
@@ -188,6 +211,27 @@ public class OutboxTest {
     Map<String, Object> waiting = row("persimmon_outbox", "id");
     assertEquals(ScheduledCommandWriter.SOURCE, waiting.get("SOURCE"));
     assertEquals("ordering.CancelOrder", waiting.get("TYPE"), "@CommandType names the row, not the class");
+  }
+
+  @Test
+  void aScheduledCommandThatManagesItsOwnTransactionsRunsOutsideOneAndIsRecordedAfterItReturns() {
+    tx.executeWithoutResult(s -> scheduler.schedule(new LookUpCharge("ch-1"), Instant.now().minusSeconds(1), CommandContext.root("c")));
+    app.lookUpFailsWith = new IllegalStateException("provider timed out");
+    relay.relay();
+    assertEquals(List.of(false), app.lookUpsHeldSomething, "no transaction and no connection around the handler");
+    assertEquals(0, count("persimmon_inbox"), "a failed run is not recorded, so the retry runs it");
+
+    app.lookUpFailsWith = null;
+    jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    relay.relay();
+    assertEquals(List.of(false, false), app.lookUpsHeldSomething);
+    assertEquals(1, count("persimmon_inbox"));
+    assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM persimmon_outbox WHERE type = 'ordering.OrderShipped'", Integer.class),
+        "an integration event published in the handler's own transaction is written");
+
+    jdbc.update("UPDATE persimmon_outbox SET sent = FALSE, sent_at = NULL");
+    relay.relay();
+    assertEquals(2, app.lookUpsHeldSomething.size(), "a redelivered row the inbox recorded is skipped");
   }
 
   @Test

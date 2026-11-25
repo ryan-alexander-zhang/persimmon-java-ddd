@@ -60,4 +60,7 @@ public interface OutboxStore {
 
   /** Records the message for the consumer; true when it was already recorded. */
   boolean seenBefore(String consumer, String source, String messageKey, Instant now);
+
+  /** Whether the consumer has recorded the message, without recording it. */
+  boolean seen(String consumer, String source, String messageKey);
 }

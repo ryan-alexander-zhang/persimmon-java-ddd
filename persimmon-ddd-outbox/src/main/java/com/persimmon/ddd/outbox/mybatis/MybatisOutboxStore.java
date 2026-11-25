@@ -175,16 +175,17 @@ public class MybatisOutboxStore implements OutboxStore {
 
   @Override
   public boolean seenBefore(String consumer, String source, String messageKey, Instant now) {
-    boolean seen =
-        inbox.exists(
-            new QueryWrapper<InboxRecord>()
-                .eq("consumer", consumer)
-                .eq("source", source)
-                .eq("message_key", messageKey));
+    boolean seen = seen(consumer, source, messageKey);
     if (!seen) {
       inbox.insert(new InboxRecord(consumer, source, messageKey, now));
     }
     return seen;
+  }
+
+  @Override
+  public boolean seen(String consumer, String source, String messageKey) {
+    return inbox.exists(
+        new QueryWrapper<InboxRecord>().eq("consumer", consumer).eq("source", source).eq("message_key", messageKey));
   }
 
   private static UpdateWrapper<OutboxRecord> unleased(UpdateWrapper<OutboxRecord> wrapper) {

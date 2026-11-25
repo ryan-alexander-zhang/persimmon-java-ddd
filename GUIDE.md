@@ -105,8 +105,8 @@ class ConfirmOrderHandler implements CommandHandler<ConfirmOrder, Void> {
 |---|---|---|
 | 0 | `LoggingCommandInterceptor` | one line per command with outcome and duration |
 | 100 | `ValidationCommandInterceptor` | Jakarta validation; `ConstraintViolationException` is a 400 |
-| 150 | `ConflictRetryCommandInterceptor` | a `ConcurrencyConflictException` (lost optimistic lock) is run again, `persimmon.ddd.command.conflict-retries` times (3), each in a fresh transaction; never inside a caller's transaction |
-| 200 | `TransactionCommandInterceptor` | the handler, in one unit of work |
+| 150 | `ConflictRetryCommandInterceptor` | a `ConcurrencyConflictException` (lost optimistic lock) is run again, `persimmon.ddd.command.conflict-retries` times (3), each in a fresh transaction; never inside a caller's transaction, never a `ManagesOwnTransactions` command |
+| 200 | `TransactionCommandInterceptor` | the handler, in one unit of work; a `ManagesOwnTransactions` command's, in none (section 7) |
 
 Your own `CommandInterceptor` bean slots in by its `order()`.
 
@@ -346,6 +346,24 @@ wire name so a rename does not strand rows already scheduled:
 @CommandType("ordering.CancelUnconfirmedOrder")
 public record CancelUnconfirmedOrder(@NotBlank String orderId) implements Command<Void> {}
 ```
+
+A handler that waits on something slow outside the database (a payment provider, up to tens of
+seconds) must not hold a connection while it waits. Mark its command `ManagesOwnTransactions`:
+
+```java
+public record CapturePayment(String paymentId) implements Command<Void>, ManagesOwnTransactions {}
+```
+
+Its handler runs with no unit of work around it, so no transaction is begun and no connection is
+taken for it. The handler opens short transactions of its own (a `TransactionTemplate`, e.g. one
+to record before the call and one after), and inside them everything works as in any command's
+transaction: repository saves, domain events published on save, `IntegrationEvents.publish`,
+`CommandScheduler.schedule`. A `ConcurrencyConflictException` is not retried by running the
+handler again (that would repeat the outside call); retry inside the handler's own transaction if
+it should be. Sent from inside another handler's transaction, the command joins that transaction,
+and the caller's connection stays held; send it from outside one. Scheduled, it holds no
+transaction either: the inbox is read before the handler and recorded after it returns, each in a
+short transaction, so a crash in between runs the handler again, which must be idempotent.
 
 A saga is event handlers plus a deadline. The scaffold's `OrderPlacedHandler` schedules
 `CancelUnconfirmedOrder` for `ordering.confirmation-timeout` later; its handler checks the order is
