@@ -6,7 +6,10 @@ import com.persimmon.ddd.application.DomainEvents;
 import com.persimmon.ddd.application.QueryBus;
 import com.persimmon.ddd.application.UnitOfWork;
 import com.persimmon.ddd.core.IdGenerator;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Validator;
+import java.util.Set;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -97,6 +100,19 @@ public class PersimmonDddAutoConfiguration {
     @ConditionalOnBean(Validator.class)
     public ValidationCommandInterceptor persimmonValidationCommandInterceptor(Validator validator) {
       return new ValidationCommandInterceptor(validator);
+    }
+
+    /** The query bus, validating each query as the command bus does; replaces the one below. */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean(Validator.class)
+    public QueryBus persimmonValidatingQueryBus(ConfigurableListableBeanFactory beanFactory, Validator validator) {
+      return new SpringQueryBus(beanFactory, query -> {
+        Set<ConstraintViolation<Object>> violations = validator.validate(query);
+        if (!violations.isEmpty()) {
+          throw new ConstraintViolationException(violations);
+        }
+      });
     }
   }
 }

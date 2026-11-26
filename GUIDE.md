@@ -118,7 +118,8 @@ Your own `CommandInterceptor` bean slots in by its `order()`.
   runs in the same transaction as the command, after the aggregate is saved. Use it for reactions
   inside the context; for reactions in another context, publish an integration event.
 - A query is a record implementing `Query<R>` with a `QueryHandler<Q, R>`; results are
-  `@ReadModel` records, never the aggregate. The read side reads tables directly through its own
+  `@ReadModel` records, never the aggregate. `QueryBus.ask` validates the query's Jakarta
+  annotations before its handler, as a command's are: a violation is a 400 `validation.failed`. The read side reads tables directly through its own
   port (`OrderViews`), implemented in infrastructure. `Slice`, `Page` and `Cursor` are the paging types.
 - A handler that needs the clock injects `java.time.Clock`.
 

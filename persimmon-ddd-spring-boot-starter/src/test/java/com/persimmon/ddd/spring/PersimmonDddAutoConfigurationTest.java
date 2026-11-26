@@ -43,6 +43,8 @@ class PersimmonDddAutoConfigurationTest {
 
   record CountOrders() implements Query<Integer> {}
 
+  record FindOrder(@NotBlank String reference) implements Query<String> {}
+
   /** Fails with a conflict {@code failures} times, then returns how many attempts it took. */
   record Bump(int failures) implements Command<Integer> {}
 
@@ -90,6 +92,14 @@ class PersimmonDddAutoConfigurationTest {
     @Bean
     QueryHandler<CountOrders, Integer> countHandler() {
       return query -> 42;
+    }
+
+    @Bean
+    QueryHandler<FindOrder, String> findHandler() {
+      return query -> {
+        seen.add(query);
+        return query.reference();
+      };
     }
 
     @EventListener
@@ -140,6 +150,13 @@ class PersimmonDddAutoConfigurationTest {
   @Test
   void queriesRouteToTheirHandler() {
     assertEquals(42, queries.ask(new CountOrders()));
+  }
+
+  @Test
+  void anInvalidQueryIsRejectedBeforeItsHandler() {
+    assertThrows(ConstraintViolationException.class, () -> queries.ask(new FindOrder(" ")));
+    assertTrue(app.seen.isEmpty());
+    assertEquals("o-1", queries.ask(new FindOrder("o-1")));
   }
 
   @Test
