@@ -299,9 +299,12 @@ inbox do it (below).
 
 **In one process** the dispatcher groups the event's listeners by bounded context and runs each
 context in its own transaction with its own inbox record (`persimmon_inbox`, keyed by context,
-source and event id). A failing listener in billing is retried alone, with backoff, up to
-`max-attempts`, then dead-lettered; inventory's listener, which succeeded, is neither rolled back
-nor run again. The monolith fails the way the split services will.
+source and event id). Every context gets every attempt, so a failing listener in billing never
+keeps the event from inventory, even when billing fails for good. Billing is retried alone, with
+backoff, up to `max-attempts`, then dead-lettered; inventory's listener, which succeeded, is
+neither rolled back nor run again, and a replay of the dead letter runs only billing. While any
+context's failure is retryable the row is retried (a context that fails for good runs again with
+it, rolled back each time); the dead letter's `last_error` names the failing contexts. The monolith fails the way the split services will.
 
 **Across processes** nothing in the code changes. Route the event types to a destination:
 

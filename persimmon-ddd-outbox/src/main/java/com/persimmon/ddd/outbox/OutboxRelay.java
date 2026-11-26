@@ -128,6 +128,9 @@ public class OutboxRelay {
         break;
       }
     }
+    for (Throwable other : error.getSuppressed()) {
+      text.append(" ; ").append(other.getClass().getName()).append(": ").append(other.getMessage());
+    }
     return text.length() > 2000 ? text.substring(0, 2000) : text.toString();
   }
 }

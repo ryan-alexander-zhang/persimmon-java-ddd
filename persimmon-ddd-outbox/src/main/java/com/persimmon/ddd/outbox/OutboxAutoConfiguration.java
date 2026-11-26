@@ -186,7 +186,8 @@ public class OutboxAutoConfiguration {
       ContextNames contexts,
       ConfigurableListableBeanFactory beanFactory,
       CommandBus commands,
-      CommandCatalog commandCatalog) {
+      CommandCatalog commandCatalog,
+      ObjectProvider<FailureClassifier> failures) {
     return new InProcessOutboxDispatcher(
         application,
         json.getIfAvailable(ObjectMapper::new),
@@ -197,7 +198,8 @@ public class OutboxAutoConfiguration {
         contexts,
         new Upcasters(upcasterBeans(beanFactory)),
         commands,
-        commandCatalog);
+        commandCatalog,
+        failures.getIfAvailable(() -> FailureClassifier.DEFAULT));
   }
 
   /** Every {@link EventUpcaster} bean with its type arguments, from the bean definition first so a {@code @Bean} lambda works. */

@@ -416,6 +416,41 @@ public class OutboxTest {
   }
 
   @Test
+  void aContextThatFailsForGoodNeverKeepsTheEventFromTheContextsAfterIt() {
+    publish(new OrderPlaced("o-1", 1));
+    inventory.failWith = new PermanentDispatchException("inventory refuses o-1");
+    relay.relay();
+    assertEquals(1, app.received.size(), "shop-monolith, after inventory in name order, still got the event");
+    assertEquals(List.of("o-1"), billing.invoiced);
+    Map<String, Object> letter = row("persimmon_dead_letter", "id");
+    assertEquals("PERMANENT", letter.get("REASON"));
+    assertTrue(((String) letter.get("LAST_ERROR")).contains("[inventory]"), "the dead letter names the failing context");
+
+    inventory.failWith = null;
+    store.replay((String) letter.get("EVENT_ID"), Instant.now());
+    relay.relay();
+    assertEquals(List.of("o-1"), inventory.reserved, "a replay runs the context that failed");
+    assertEquals(1, app.received.size(), "and skips the ones that succeeded");
+    assertEquals(List.of("o-1"), billing.invoiced);
+  }
+
+  @Test
+  void oneContextFailingForGoodDoesNotStopAnotherContextsRetries() {
+    publish(new OrderPlaced("o-1", 1));
+    inventory.failWith = new PermanentDispatchException("inventory refuses o-1");
+    app.failWith = new IllegalStateException("shop-monolith briefly down");
+    relay.relay();
+    assertEquals(0, count("persimmon_dead_letter"), "a retryable failure keeps the row for a retry");
+    assertEquals(1, row("persimmon_outbox", "id").get("ATTEMPTS"));
+
+    app.failWith = null;
+    jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    relay.relay();
+    assertEquals(1, app.received.size(), "the retry delivered to shop-monolith");
+    assertEquals("PERMANENT", row("persimmon_dead_letter", "id").get("REASON"), "only inventory is left, and it fails for good");
+  }
+
+  @Test
   void aRoutedEventIsDeadLetteredWhileNoBrokerDispatcherIsPresent() {
     publish(new OrderShipped("o-1"));
     assertEquals("ordering.events", row("persimmon_outbox", "id").get("DESTINATION"));

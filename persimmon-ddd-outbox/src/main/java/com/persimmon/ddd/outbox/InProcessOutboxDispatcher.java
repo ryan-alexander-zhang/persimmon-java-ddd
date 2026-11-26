@@ -13,6 +13,7 @@ import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.application.TenantId;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -34,7 +35,10 @@ import org.springframework.util.ClassUtils;
  * Delivers to this process's listeners as an {@code EventEnvelope<T>}, one bounded context at a
  * time: each context's listeners run in their own transaction with their own inbox record, so a
  * context whose listener fails is retried alone and never rolls back or re-runs another's work,
- * exactly as if it were a service of its own. Listeners run under the tenant the row was written
+ * exactly as if it were a service of its own. Every context gets every attempt: one that fails, even
+ * for good, never keeps the event from the others. The attempt then fails with the first retryable
+ * failure, else the first one, the rest suppressed on it with the failing contexts' names; contexts
+ * already recorded in the inbox are skipped on a retry or a replay. Listeners run under the tenant the row was written
  * for; registered upcasters move an older payload to the newest version first. A broker module
  * hands records it received to {@link #dispatch} too, so both legs deliver the same way. A
  * scheduled command row is sent on the command bus under the same guard, recorded for the
@@ -53,6 +57,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
   private final Upcasters upcasters;
   private final CommandBus commands;
   private final CommandCatalog commandCatalog;
+  private final FailureClassifier failures;
 
   /** One context's listeners for one event type. */
   private record Delivery(String consumer, List<GenericApplicationListener> listeners) {}
@@ -68,6 +73,24 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
       Upcasters upcasters,
       CommandBus commands,
       CommandCatalog commandCatalog) {
+    this(application, json, catalog, store, transactions, clock, contexts, upcasters, commands, commandCatalog,
+        FailureClassifier.DEFAULT);
+  }
+
+  /** {@code failures} picks which context's failure the attempt fails with: a retryable one first. */
+  public InProcessOutboxDispatcher(
+      ApplicationContext application,
+      ObjectMapper json,
+      IntegrationEventCatalog catalog,
+      OutboxStore store,
+      TransactionOperations transactions,
+      Clock clock,
+      ContextNames contexts,
+      Upcasters upcasters,
+      CommandBus commands,
+      CommandCatalog commandCatalog,
+      FailureClassifier failures) {
+    this.failures = failures;
     this.application = application;
     this.json = json;
     this.catalog = catalog;
@@ -139,9 +162,29 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
             message.causationId(),
             payload);
     PayloadApplicationEvent<?> event = new PayloadApplicationEvent<>(this, envelope, envelopeType(delivered));
+    Map<String, RuntimeException> failed = new LinkedHashMap<>();
     for (Delivery delivery : deliveriesFor(delivered)) {
-      onceUnderTenant(
-          delivery.consumer(), message, () -> delivery.listeners().forEach(l -> l.onApplicationEvent(event)));
+      try {
+        onceUnderTenant(
+            delivery.consumer(), message, () -> delivery.listeners().forEach(l -> l.onApplicationEvent(event)));
+      } catch (RuntimeException e) {
+        failed.put(delivery.consumer(), e);
+      }
+    }
+    if (failed.isEmpty()) {
+      return;
+    }
+    RuntimeException thrown =
+        failed.values().stream().filter(e -> !failures.isPermanent(e)).findFirst().orElse(failed.values().iterator().next());
+    thrown.addSuppressed(new FailedContexts(failed.keySet()));
+    failed.values().stream().filter(e -> e != thrown).forEach(thrown::addSuppressed);
+    throw thrown;
+  }
+
+  /** Names the contexts whose listeners failed on this attempt; suppressed on the failure the attempt throws. */
+  static final class FailedContexts extends RuntimeException {
+    FailedContexts(Set<String> contexts) {
+      super("failed in contexts " + contexts, null, false, false);
     }
   }
 
