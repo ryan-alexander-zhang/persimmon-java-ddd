@@ -71,7 +71,10 @@ public class OutboxTest {
   @SpringBootConfiguration
   @EnableAutoConfiguration
   static class App implements CommandHandler<CancelOrder, Void> {
-    final List<EventEnvelope<OrderPlaced>> received = new ArrayList<>();
+    final List<EventEnvelope<OrderPlaced>> received = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** The listener waits on this gate for an event of this subject. */
+    volatile String gatedSubject;
+    volatile java.util.concurrent.CountDownLatch gate;
     final List<TenantId> tenants = new ArrayList<>();
     final List<CommandContext> cancelled = new ArrayList<>();
     /** Per look-up: whether a transaction or a bound connection surrounded its handler. */
@@ -120,6 +123,13 @@ public class OutboxTest {
       if (failWith != null) {
         throw failWith;
       }
+      if (envelope.subject().equals(gatedSubject)) {
+        try {
+          gate.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
       received.add(envelope);
       tenants.add(TenantContext.effective());
     }
@@ -151,6 +161,7 @@ public class OutboxTest {
     inventory.reserved.clear();
     inventory.failWith = null;
     app.failWith = null;
+    app.gatedSubject = null;
   }
 
   private void publish(IntegrationEvent event) {
@@ -382,6 +393,104 @@ public class OutboxTest {
     }
     assertEquals(List.of(), duplicates, "no row leased twice");
     assertEquals(rows, seen.size(), "every row leased");
+  }
+
+  /** Workers in one process claim concurrently: one subject's rows are never in flight together, and each is handled in order. */
+  @Test
+  void concurrentWorkersNeverHoldTwoRowsOfOneSubject() throws Exception {
+    int subjects = 20;
+    int perSubject = 3;
+    for (int n = 1; n <= perSubject; n++) {
+      for (int i = 0; i < subjects; i++) {
+        publish(new OrderPlaced("o-" + i, n));
+      }
+    }
+    int rows = subjects * perSubject;
+    Map<String, String> inFlight = new ConcurrentHashMap<>();
+    Map<String, List<Integer>> handled = new ConcurrentHashMap<>();
+    List<String> overlaps = new java.util.concurrent.CopyOnWriteArrayList<>();
+    AtomicInteger sent = new AtomicInteger();
+    AtomicInteger claims = new AtomicInteger();
+    AtomicInteger emptyClaims = new AtomicInteger();
+    ExecutorService pool = Executors.newFixedThreadPool(4);
+    try {
+      List<Future<?>> workers = new ArrayList<>();
+      for (int t = 0; t < 4; t++) {
+        workers.add(pool.submit(() -> {
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+          while (sent.get() < rows && System.nanoTime() < deadline) {
+            Instant now = Instant.now();
+            List<OutboxMessage> batch = store.claim(now, 10, 5, UUID.randomUUID().toString(), now.plus(Duration.ofMinutes(5)));
+            claims.incrementAndGet();
+            if (batch.isEmpty()) {
+              emptyClaims.incrementAndGet();
+              continue;
+            }
+            for (OutboxMessage m : batch) {
+              if (inFlight.putIfAbsent(m.subject(), m.eventId()) != null) {
+                overlaps.add(m.subject());
+              }
+            }
+            try {
+              Thread.sleep(5);
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              return;
+            }
+            for (OutboxMessage m : batch) {
+              handled.computeIfAbsent(m.subject(), k -> new java.util.concurrent.CopyOnWriteArrayList<>())
+                  .add(m.payload().contains("\"lines\":1") ? 1 : m.payload().contains("\"lines\":2") ? 2 : 3);
+              inFlight.remove(m.subject(), m.eventId());
+            }
+            store.markSent(batch.stream().map(OutboxMessage::eventId).toList(), Instant.now());
+            sent.addAndGet(batch.size());
+          }
+        }));
+      }
+      for (Future<?> worker : workers) {
+        worker.get(40, TimeUnit.SECONDS);
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+    assertEquals(List.of(), overlaps, "no subject in flight twice");
+    assertEquals(rows, sent.get());
+    handled.forEach((subject, order) -> assertEquals(List.of(1, 2, 3), order, subject + " handled in order"));
+  }
+
+  /** The poller's workers: a slow row holds one of them while the others keep delivering. */
+  @Test
+  void aSlowRowHoldsOneWorkerWhileTheOthersKeepDelivering() throws Exception {
+    app.gate = new java.util.concurrent.CountDownLatch(1);
+    app.gatedSubject = "o-slow";
+    publish(new OrderPlaced("o-slow", 1));
+    publish(new OrderPlaced("o-fast", 1));
+    OutboxAutoConfiguration.RelayPoller poller = new OutboxAutoConfiguration.RelayPoller(relay, 2, 100, Duration.ofMillis(20));
+    poller.start();
+    try {
+      await(() -> app.received.stream().anyMatch(e -> e.subject().equals("o-fast")), "o-fast delivered while o-slow waits");
+      assertTrue(app.received.stream().noneMatch(e -> e.subject().equals("o-slow")));
+      publish(new OrderPlaced("o-later", 1));
+      await(() -> app.received.stream().anyMatch(e -> e.subject().equals("o-later")), "a row written later is claimed too");
+      app.gate.countDown();
+      await(() -> app.received.size() == 3, "o-slow finishes");
+      await(() -> count("persimmon_outbox") == jdbc.queryForObject(
+          "SELECT COUNT(*) FROM persimmon_outbox WHERE sent = TRUE", Integer.class), "every row marked sent");
+    } finally {
+      app.gate.countDown();
+      poller.stop();
+    }
+    assertEquals(false, poller.isRunning());
+  }
+
+  private static void await(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() > deadline) {
+        throw new AssertionError("timed out: " + what);
+      }
+      Thread.sleep(10);
+    }
   }
 
   @Test

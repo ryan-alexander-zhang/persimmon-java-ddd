@@ -13,11 +13,16 @@ import com.persimmon.ddd.outbox.mybatis.InboxMapper;
 import com.persimmon.ddd.outbox.mybatis.MybatisOutboxStore;
 import com.persimmon.ddd.outbox.mybatis.OutboxMapper;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.mybatis.spring.mapper.MapperFactoryBean;
 import org.slf4j.Logger;
@@ -35,6 +40,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.context.annotation.Configuration;
@@ -283,8 +289,8 @@ public class OutboxAutoConfiguration {
   @Bean
   @ConditionalOnMissingBean
   @ConditionalOnProperty(prefix = "persimmon.ddd.outbox", name = "relay-enabled", matchIfMissing = true)
-  public RelayPoller persimmonOutboxRelayPoller(OutboxRelay relay) {
-    return new RelayPoller(relay);
+  public RelayPoller persimmonOutboxRelayPoller(OutboxRelay relay, OutboxProperties properties) {
+    return new RelayPoller(relay, properties.workers(), properties.batchSize(), properties.pollDelay());
   }
 
   @Bean
@@ -304,19 +310,96 @@ public class OutboxAutoConfiguration {
         env.getProperty("spring.application.name", "persimmon"));
   }
 
-  public static class RelayPoller {
+  /**
+   * One claimer thread leases as many rows as there are idle workers and hands each to a worker of
+   * its own, so a slow row holds one worker while the others keep delivering. Its threads are its
+   * own, never the application's scheduler. On stop it claims no more and lets running rows finish;
+   * a row still running after that keeps its lease and is delivered again once the lease expires.
+   */
+  public static class RelayPoller implements SmartLifecycle {
     private final OutboxRelay relay;
+    private final int workers;
+    private final int batchSize;
+    private final Duration pollDelay;
+    private volatile boolean running;
+    private Thread claimer;
+    private ExecutorService pool;
 
-    RelayPoller(OutboxRelay relay) {
+    RelayPoller(OutboxRelay relay, int workers, int batchSize, Duration pollDelay) {
+      if (workers < 1 || batchSize < 1) {
+        throw new IllegalArgumentException("persimmon.ddd.outbox.workers and batch-size must be at least 1");
+      }
       this.relay = relay;
+      this.workers = workers;
+      this.batchSize = batchSize;
+      this.pollDelay = pollDelay;
     }
 
-    @Scheduled(fixedDelayString = "${persimmon.ddd.outbox.poll-delay:1s}")
-    public void poll() {
+    @Override
+    public synchronized void start() {
+      if (running) {
+        return;
+      }
+      running = true;
+      pool = Executors.newFixedThreadPool(workers, Thread.ofPlatform().name("persimmon-outbox-worker-", 1).daemon(true).factory());
+      claimer = Thread.ofPlatform().name("persimmon-outbox-claimer").daemon(true).start(this::claim);
+    }
+
+    @Override
+    public synchronized void stop() {
+      if (!running) {
+        return;
+      }
+      running = false;
+      claimer.interrupt();
       try {
-        while (relay.relay() > 0) {}
-      } catch (RuntimeException e) {
-        log.error("outbox poll failed; next poll continues", e);
+        claimer.join(Duration.ofSeconds(10));
+        pool.shutdown();
+        if (!pool.awaitTermination(30, TimeUnit.SECONDS)) {
+          log.warn("outbox workers still running at shutdown; their rows are delivered again after the lease");
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+
+    @Override
+    public boolean isRunning() {
+      return running;
+    }
+
+    private void claim() {
+      Semaphore idle = new Semaphore(workers);
+      while (running) {
+        try {
+          idle.acquire();
+          int free = 1 + idle.drainPermits();
+          int limit = Math.min(free, batchSize);
+          idle.release(free - limit);
+          List<OutboxMessage> rows = List.of();
+          try {
+            rows = relay.claim(limit);
+          } catch (RuntimeException e) {
+            log.error("outbox claim failed; the next one continues", e);
+          }
+          idle.release(limit - rows.size());
+          for (OutboxMessage row : rows) {
+            pool.execute(() -> {
+              try {
+                relay.deliver(row);
+              } catch (RuntimeException e) {
+                log.error("outbox delivery of {} failed; delivered again after its lease", row.eventId(), e);
+              } finally {
+                idle.release();
+              }
+            });
+          }
+          if (rows.isEmpty()) {
+            Thread.sleep(pollDelay);
+          }
+        } catch (InterruptedException e) {
+          return;
+        }
       }
     }
   }

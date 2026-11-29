@@ -291,8 +291,8 @@ public record OrderConfirmedEvent(String orderId, String customerId) implements 
 ```
 
 `IntegrationEvents.publish(event, context)` writes an outbox row in the command's transaction
-(wire type `ordering.OrderConfirmed`, source `ordering`). The relay polls the table, leases a
-batch, and delivers. A consumer is an `@EventListener` on `EventEnvelope<OrderConfirmedEvent>` in
+(wire type `ordering.OrderConfirmed`, source `ordering`). The relay polls the table, leases
+rows, and delivers each on a worker thread of its own. A consumer is an `@EventListener` on `EventEnvelope<OrderConfirmedEvent>` in
 the consuming context's `-adapter` module; the envelope carries event id, source, tenant,
 correlation and causation ids. Delivery is at least once: make listeners idempotent or let the
 inbox do it (below).
@@ -396,7 +396,8 @@ Properties, with defaults:
 
 | property | default | meaning |
 |---|---|---|
-| `persimmon.ddd.outbox.batch-size` | 100 | rows one poll leases |
+| `persimmon.ddd.outbox.workers` | 4 | the relay's own threads, one row each; a slow row holds only its own |
+| `persimmon.ddd.outbox.batch-size` | 100 | most rows one claim leases; `OutboxRelay.relay()` leases this many and delivers them on the caller's thread |
 | `persimmon.ddd.outbox.poll-delay` | 1s | pause between polls when the last one found nothing |
 | `persimmon.ddd.outbox.lease` | 5m | how long a claimed row is invisible to other instances |
 | `persimmon.ddd.outbox.max-attempts` | 10 | transient failures before dead-lettering |
@@ -428,9 +429,13 @@ Dead letters: `GET /actuator/outbox` lists them (newest first, with the last err
 `POST /actuator/outbox/{eventId}` replays one, `DELETE` discards it. Expose it with
 `management.endpoints.web.exposure.include` and protect `/actuator` like any admin surface.
 
-Throughput: one relay per instance, one batch per poll, dispatch in sequence, rows of one subject
-in order. Several instances lease disjoint rows, so scale out before tuning `batch-size` down or
-`poll-delay` up. A listener that does slow work should hand it off and return.
+Throughput: per instance, one claimer thread leases as many rows as there are idle workers
+(`workers`, 4) and hands each to one; a slow listener or scheduled command holds one worker, never
+the others, and never the application's `@Scheduled` thread. Rows of one subject stay in order:
+none is leased while an older one of its subject is unsent, so two never run at once. Several
+instances lease disjoint rows the same way. Raise `workers` for slow handlers, or scale out; a
+listener that does slow work can still hand it off and return. On shutdown the claimer stops and
+running rows get 30s to finish; one still running keeps its lease and is delivered again after it.
 
 Failure semantics in one line: at least once, in order per subject, deduplicated per context by
 the inbox, retried with backoff, dead-lettered with the last error, traced as a child span of the

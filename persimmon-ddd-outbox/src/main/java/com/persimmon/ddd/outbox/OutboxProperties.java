@@ -8,8 +8,10 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /** {@code persimmon.ddd.outbox.*}. */
 @ConfigurationProperties("persimmon.ddd.outbox")
 public record OutboxProperties(
-    /* Rows one poll leases and dispatches. */
+    /* Rows one OutboxRelay.relay() call leases; the poller leases at most this many at once too. */
     @DefaultValue("100") int batchSize,
+    /* Threads the poller delivers rows on, one row each; a slow row holds only its own. */
+    @DefaultValue("4") int workers,
     /* Attempts before a transient failure is dead-lettered. */
     @DefaultValue("10") int maxAttempts,
     /* Pause between polls. */

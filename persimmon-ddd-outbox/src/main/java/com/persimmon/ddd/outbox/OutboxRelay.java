@@ -3,7 +3,6 @@ package com.persimmon.ddd.outbox;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -11,9 +10,9 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 /**
- * One poll: lease a batch of due rows, dispatch each, mark the delivered ones sent, schedule a
- * retry or dead-letter the failed ones. Several instances poll at once and lease disjoint rows;
- * a crashed instance's rows free themselves when the lease expires.
+ * Leases due rows and delivers each: dispatch it, then mark it sent, schedule a retry or
+ * dead-letter it. Several instances, and several threads of one, lease at once and get disjoint
+ * rows, never two of one subject; a crashed instance's rows free themselves when the lease expires.
  */
 public class OutboxRelay {
   private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
@@ -47,35 +46,35 @@ public class OutboxRelay {
   }
 
   /** Returns how many rows were claimed; 0 means nothing was due. */
+  /** One batch of up to {@code batch-size} rows, delivered on this thread. */
   public int relay() {
-    Instant now = clock.instant();
-    List<OutboxMessage> claimed =
-        store.claim(
-            now,
-            properties.maxAttempts(),
-            properties.batchSize(),
-            UUID.randomUUID().toString(),
-            now.plus(properties.lease()));
-    List<String> delivered = new ArrayList<>();
-    for (OutboxMessage message : claimed) {
-      try {
-        if (message.destination() != null && !dispatcher.reachesExternalTargets()) {
-          throw new PermanentDispatchException(
-              message.type() + " is destined for '" + message.destination() + "' but the active"
-                  + " dispatcher stays in process; add the messaging module for that transport");
-        }
-        long started = System.nanoTime();
-        dispatch(message);
-        metrics.dispatched(message.type(), Duration.ofNanos(System.nanoTime() - started));
-        delivered.add(message.eventId());
-      } catch (RuntimeException e) {
-        handleFailure(message, e);
-      }
-    }
-    if (!delivered.isEmpty()) {
-      store.markSent(delivered, clock.instant());
-    }
+    List<OutboxMessage> claimed = claim(properties.batchSize());
+    claimed.forEach(this::deliver);
     return claimed.size();
+  }
+
+  /** Leases up to {@code limit} due rows to this caller. */
+  public List<OutboxMessage> claim(int limit) {
+    Instant now = clock.instant();
+    return store.claim(now, properties.maxAttempts(), limit, UUID.randomUUID().toString(), now.plus(properties.lease()));
+  }
+
+  /** Delivers one leased row: sent, retried later, or dead-lettered. */
+  public void deliver(OutboxMessage message) {
+    try {
+      if (message.destination() != null && !dispatcher.reachesExternalTargets()) {
+        throw new PermanentDispatchException(
+            message.type() + " is destined for '" + message.destination() + "' but the active"
+                + " dispatcher stays in process; add the messaging module for that transport");
+      }
+      long started = System.nanoTime();
+      dispatch(message);
+      metrics.dispatched(message.type(), Duration.ofNanos(System.nanoTime() - started));
+    } catch (RuntimeException e) {
+      handleFailure(message, e);
+      return;
+    }
+    store.markSent(List.of(message.eventId()), clock.instant());
   }
 
   /** Under the writer's trace as a child span, and with its correlation id on the MDC. */
