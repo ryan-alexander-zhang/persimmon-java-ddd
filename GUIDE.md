@@ -304,7 +304,12 @@ keeps the event from inventory, even when billing fails for good. Billing is ret
 backoff, up to `max-attempts`, then dead-lettered; inventory's listener, which succeeded, is
 neither rolled back nor run again, and a replay of the dead letter runs only billing. While any
 context's failure is retryable the row is retried (a context that fails for good runs again with
-it, rolled back each time); the dead letter's `last_error` names the failing contexts. The monolith fails the way the split services will.
+it, rolled back each time); the dead letter's `last_error` names the failing contexts. A context
+that loses an optimistic lock (`ConcurrencyConflictException`) runs again at once in a fresh
+transaction, inbox check included, up to `persimmon.ddd.command.conflict-retries` (3) times, before
+the row backs off; the command chain's own retry never applies there, since the relay's
+transaction is already open. A `ManagesOwnTransactions` command is not retried this way. The
+monolith fails the way the split services will.
 
 **Across processes** nothing in the code changes. Route the event types to a destination:
 
@@ -434,11 +439,17 @@ Throughput: per instance, one claimer thread leases as many rows as there are id
 `@Scheduled` thread. Rows of one subject stay in order: none is leased while an older one of its
 subject is unsent, so two never run at once. Several instances lease disjoint rows the same way.
 
+Order has limits. A scheduled command has no subject, so it is ordered against nothing, not even
+another command for the same key. A dead letter that is replayed goes back in as a new row
+written now, so it runs after rows of its subject written since: order per subject does not
+survive a replay. A row in backoff holds back only later rows of its own subject.
+
 With one worker a slow listener or scheduled command holds every later row of the instance. More
 workers let a slow row hold only its own, but rows of different subjects then run at once and
-nothing orders them against each other; a scheduled command has no subject, so it orders against
-nothing. Before raising `workers` (or running several instances), check each listener and
-scheduled-command handler:
+nothing orders them against each other. `workers` counts threads per instance: two instances are
+two relays delivering at once even with `workers: 1`, and a rolling deploy runs two for a while
+(old and new pods). So check each listener and scheduled-command handler before raising `workers`,
+and before running more than one instance:
 
 - Does it change a row that another subject's event also changes? Then it needs a version column
   or an atomic update (`SET n = n + ?`); a read-modify-write of the whole row loses updates silently.
@@ -453,8 +464,9 @@ scheduled-command handler:
 A listener that does slow work can also hand it off and return. On shutdown the claimer stops and
 running rows get 30s to finish; one still running keeps its lease and is delivered again after it.
 
-Failure semantics in one line: at least once, in order per subject, deduplicated per context by
-the inbox, retried with backoff, dead-lettered with the last error, traced as a child span of the
+Failure semantics in one line: at least once, in order per subject (scheduled commands and
+replayed dead letters aside), deduplicated per context by the inbox, a lost optimistic lock
+retried at once, then retried with backoff, dead-lettered with the last error, traced as a child span of the
 request that wrote the row.
 
 ## 11. Testing

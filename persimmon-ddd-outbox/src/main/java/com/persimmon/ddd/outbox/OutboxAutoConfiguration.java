@@ -193,7 +193,8 @@ public class OutboxAutoConfiguration {
       ConfigurableListableBeanFactory beanFactory,
       CommandBus commands,
       CommandCatalog commandCatalog,
-      ObjectProvider<FailureClassifier> failures) {
+      ObjectProvider<FailureClassifier> failures,
+      org.springframework.core.env.Environment env) {
     return new InProcessOutboxDispatcher(
         application,
         json.getIfAvailable(ObjectMapper::new),
@@ -205,7 +206,8 @@ public class OutboxAutoConfiguration {
         new Upcasters(upcasterBeans(beanFactory)),
         commands,
         commandCatalog,
-        failures.getIfAvailable(() -> FailureClassifier.DEFAULT));
+        failures.getIfAvailable(() -> FailureClassifier.DEFAULT),
+        env.getProperty("persimmon.ddd.command.conflict-retries", Integer.class, 3));
   }
 
   /** Every {@link EventUpcaster} bean with its type arguments, from the bean definition first so a {@code @Bean} lambda works. */

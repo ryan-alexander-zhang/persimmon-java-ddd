@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.persimmon.ddd.application.Command;
 import com.persimmon.ddd.application.CommandBus;
 import com.persimmon.ddd.application.CommandContext;
+import com.persimmon.ddd.application.ConcurrencyConflictException;
 import com.persimmon.ddd.application.ContextNames;
 import com.persimmon.ddd.application.EventEnvelope;
 import com.persimmon.ddd.application.IntegrationEvent;
@@ -19,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.PayloadApplicationEvent;
@@ -38,7 +41,10 @@ import org.springframework.util.ClassUtils;
  * exactly as if it were a service of its own. Every context gets every attempt: one that fails, even
  * for good, never keeps the event from the others. The attempt then fails with the first retryable
  * failure, else the first one, the rest suppressed on it with the failing contexts' names; contexts
- * already recorded in the inbox are skipped on a retry or a replay. Listeners run under the tenant the row was written
+ * already recorded in the inbox are skipped on a retry or a replay. A context that loses an
+ * optimistic lock ({@link ConcurrencyConflictException}) is run again at once in a fresh
+ * transaction, inbox check included, up to {@code conflictRetries} times, before the row backs
+ * off; a {@link ManagesOwnTransactions} command never is. Listeners run under the tenant the row was written
  * for; registered upcasters move an older payload to the newest version first. A broker module
  * hands records it received to {@link #dispatch} too, so both legs deliver the same way. A
  * scheduled command row is sent on the command bus under the same guard, recorded for the
@@ -47,6 +53,7 @@ import org.springframework.util.ClassUtils;
  * each in a short transaction of its own, so a crash in between delivers it again.
  */
 public class InProcessOutboxDispatcher implements OutboxDispatcher {
+  private static final Logger log = LoggerFactory.getLogger(InProcessOutboxDispatcher.class);
   private final ApplicationContext application;
   private final ObjectMapper json;
   private final IntegrationEventCatalog catalog;
@@ -58,6 +65,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
   private final CommandBus commands;
   private final CommandCatalog commandCatalog;
   private final FailureClassifier failures;
+  private final int conflictRetries;
 
   /** One context's listeners for one event type. */
   private record Delivery(String consumer, List<GenericApplicationListener> listeners) {}
@@ -74,10 +82,13 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
       CommandBus commands,
       CommandCatalog commandCatalog) {
     this(application, json, catalog, store, transactions, clock, contexts, upcasters, commands, commandCatalog,
-        FailureClassifier.DEFAULT);
+        FailureClassifier.DEFAULT, 3);
   }
 
-  /** {@code failures} picks which context's failure the attempt fails with: a retryable one first. */
+  /**
+   * {@code failures} picks which context's failure the attempt fails with: a retryable one first.
+   * {@code conflictRetries} is how often a context that lost an optimistic lock runs again at once.
+   */
   public InProcessOutboxDispatcher(
       ApplicationContext application,
       ObjectMapper json,
@@ -89,8 +100,10 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
       Upcasters upcasters,
       CommandBus commands,
       CommandCatalog commandCatalog,
-      FailureClassifier failures) {
+      FailureClassifier failures,
+      int conflictRetries) {
     this.failures = failures;
+    this.conflictRetries = conflictRetries;
     this.application = application;
     this.json = json;
     this.catalog = catalog;
@@ -190,15 +203,26 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
 
   /** In one transaction with the inbox check, under the row's tenant; a row the consumer saw before is skipped. */
   private void onceUnderTenant(String consumer, OutboxMessage message, Runnable delivery) {
-    TenantContext.runAs(
-        new TenantId(message.tenantId()),
-        () ->
-            transactions.executeWithoutResult(
-                status -> {
-                  if (!store.seenBefore(consumer, message.source(), message.eventId(), clock.instant())) {
-                    delivery.run();
-                  }
-                }));
+    for (int attempt = 0; ; attempt++) {
+      try {
+        TenantContext.runAs(
+            new TenantId(message.tenantId()),
+            () ->
+                transactions.executeWithoutResult(
+                    status -> {
+                      if (!store.seenBefore(consumer, message.source(), message.eventId(), clock.instant())) {
+                        delivery.run();
+                      }
+                    }));
+        return;
+      } catch (ConcurrencyConflictException e) {
+        if (attempt >= conflictRetries) {
+          throw e;
+        }
+        log.info("{} for context {} lost an optimistic lock, retry {}/{}",
+            message.eventId(), consumer, attempt + 1, conflictRetries);
+      }
+    }
   }
 
   /** Under the row's tenant, outside any transaction; the inbox is read before and recorded after, so a crash in between runs it again. */

@@ -160,6 +160,7 @@ public class OutboxTest {
     billing.invoiced.clear();
     inventory.reserved.clear();
     inventory.failWith = null;
+    inventory.conflictsLeft = 0;
     app.failWith = null;
     app.gatedSubject = null;
   }
@@ -557,6 +558,23 @@ public class OutboxTest {
     relay.relay();
     assertEquals(1, app.received.size(), "the retry delivered to shop-monolith");
     assertEquals("PERMANENT", row("persimmon_dead_letter", "id").get("REASON"), "only inventory is left, and it fails for good");
+  }
+
+  @Test
+  void aLostOptimisticLockIsRetriedInPlaceBeforeTheRowBacksOff() {
+    publish(new OrderPlaced("o-1", 1));
+    inventory.conflictsLeft = 3;
+    relay.relay();
+    assertEquals(List.of("o-1"), inventory.reserved, "three conflicts, the fourth try wins, in the same attempt");
+    assertEquals(true, row("persimmon_outbox", "id").get("SENT"));
+    assertEquals(0, row("persimmon_outbox", "id").get("ATTEMPTS"));
+    assertEquals(1, app.received.size());
+
+    publish(new OrderPlaced("o-2", 1));
+    inventory.conflictsLeft = 4;
+    relay.relay();
+    assertEquals(List.of("o-1"), inventory.reserved, "a fourth conflict leaves it to the outbox's backoff");
+    assertEquals(1, jdbc.queryForObject("SELECT attempts FROM persimmon_outbox WHERE subject = 'o-2'", Integer.class));
   }
 
   @Test
