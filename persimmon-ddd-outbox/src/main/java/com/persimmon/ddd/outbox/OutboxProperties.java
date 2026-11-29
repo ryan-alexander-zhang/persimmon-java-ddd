@@ -10,8 +10,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record OutboxProperties(
     /* Rows one OutboxRelay.relay() call leases; the poller leases at most this many at once too. */
     @DefaultValue("100") int batchSize,
-    /* Threads the poller delivers rows on, one row each; a slow row holds only its own. */
-    @DefaultValue("4") int workers,
+    /* Threads the poller delivers rows on, one row each; a slow row holds only its own. More than one runs rows of different subjects at once. */
+    @DefaultValue("1") int workers,
     /* Attempts before a transient failure is dead-lettered. */
     @DefaultValue("10") int maxAttempts,
     /* Pause between polls. */

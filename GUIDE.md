@@ -396,7 +396,7 @@ Properties, with defaults:
 
 | property | default | meaning |
 |---|---|---|
-| `persimmon.ddd.outbox.workers` | 4 | the relay's own threads, one row each; a slow row holds only its own |
+| `persimmon.ddd.outbox.workers` | 1 | the relay's own threads, one row each; a slow row holds only its own. Above 1, rows of different subjects run at once: check the list under Throughput first |
 | `persimmon.ddd.outbox.batch-size` | 100 | most rows one claim leases; `OutboxRelay.relay()` leases this many and delivers them on the caller's thread |
 | `persimmon.ddd.outbox.poll-delay` | 1s | pause between polls when the last one found nothing |
 | `persimmon.ddd.outbox.lease` | 5m | how long a claimed row is invisible to other instances |
@@ -430,11 +430,27 @@ Dead letters: `GET /actuator/outbox` lists them (newest first, with the last err
 `management.endpoints.web.exposure.include` and protect `/actuator` like any admin surface.
 
 Throughput: per instance, one claimer thread leases as many rows as there are idle workers
-(`workers`, 4) and hands each to one; a slow listener or scheduled command holds one worker, never
-the others, and never the application's `@Scheduled` thread. Rows of one subject stay in order:
-none is leased while an older one of its subject is unsent, so two never run at once. Several
-instances lease disjoint rows the same way. Raise `workers` for slow handlers, or scale out; a
-listener that does slow work can still hand it off and return. On shutdown the claimer stops and
+(`workers`, 1) and hands each to one, on threads of the relay's own, never the application's
+`@Scheduled` thread. Rows of one subject stay in order: none is leased while an older one of its
+subject is unsent, so two never run at once. Several instances lease disjoint rows the same way.
+
+With one worker a slow listener or scheduled command holds every later row of the instance. More
+workers let a slow row hold only its own, but rows of different subjects then run at once and
+nothing orders them against each other; a scheduled command has no subject, so it orders against
+nothing. Before raising `workers` (or running several instances), check each listener and
+scheduled-command handler:
+
+- Does it change a row that another subject's event also changes? Then it needs a version column
+  or an atomic update (`SET n = n + ?`); a read-modify-write of the whole row loses updates silently.
+- Does it check, then insert? A unique constraint must back it, or two threads both insert.
+- Does it assume another subject's event, or a scheduled command, was handled first (a row it
+  reads, a default when the row is missing)? That held by luck with one worker; with more it fails
+  silently.
+- Does its bean keep mutable state (a `HashMap`, a counter, `SimpleDateFormat`)?
+- Do external rate limits and the connection pool (one connection per busy worker, plus web
+  traffic) allow the extra parallel calls?
+
+A listener that does slow work can also hand it off and return. On shutdown the claimer stops and
 running rows get 30s to finish; one still running keeps its lease and is delivered again after it.
 
 Failure semantics in one line: at least once, in order per subject, deduplicated per context by
