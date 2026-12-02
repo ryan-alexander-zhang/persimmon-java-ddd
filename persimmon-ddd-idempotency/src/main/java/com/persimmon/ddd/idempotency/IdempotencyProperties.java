@@ -29,5 +29,7 @@ public record IdempotencyProperties(
     @DefaultValue("-90") int filterOrder,
     /* Path patterns (Spring MVC's syntax, e.g. /integration/**) the filter applies to, without the context path; none listed, every path. A request outside them passes through untouched, key or not, and require-key does not apply to it. */
     @DefaultValue List<String> paths,
+    /* Path patterns, in the same syntax, where an unsafe request without a key is refused (400 idempotency.key-required) even with require-key off. A listed path is in scope even when paths does not cover it. */
+    @DefaultValue List<String> requireKeyPaths,
     /* The code of the 503 for a claim the store cannot take. Blank: the code the handler's own 503 would carry (persimmon.ddd.web.unavailable.codes / code), idempotency.unavailable when none is configured. */
     @DefaultValue("idempotency.unavailable") String unavailableCode) {}

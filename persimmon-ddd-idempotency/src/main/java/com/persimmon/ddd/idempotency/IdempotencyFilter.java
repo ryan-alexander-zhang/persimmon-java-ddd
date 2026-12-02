@@ -47,7 +47,9 @@ import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * A request with an {@code Idempotency-Key} to one of the configured {@code paths} (every path when
- * none are) runs once per (tenant, principal, key); declared
+ * none are) or {@code require-key-paths} runs once per (tenant, principal, key); without a key it
+ * passes through unless {@code require-key} is on or its path is in {@code require-key-paths}, where
+ * it is 400 {@code idempotency.key-required}. Declared
  * {@code key-scope-headers} narrow the principal, so another value of one is another key. "The same
  * request" is the same method, path, query, content type, body and declared
  * {@code fingerprint-headers}. A retry of the same request gets the stored response; a different
@@ -80,6 +82,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final ReleaseQueue releases;
   private final UnavailableCodes unavailableCodes;
   private final List<PathPattern> paths;
+  private final List<PathPattern> requireKeyPaths;
 
   /** JDBC unavailability only, 1s {@code Retry-After}; nothing drains its {@link ReleaseQueue}. */
   public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
@@ -109,14 +112,18 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     this.fingerprintHeaders = normalized(properties.fingerprintHeaders());
     this.keyScopeHeaders = normalized(properties.keyScopeHeaders());
     this.paths = properties.paths().stream().map(PathPatternParser.defaultInstance::parse).toList();
+    this.requireKeyPaths = properties.requireKeyPaths().stream().map(PathPatternParser.defaultInstance::parse).toList();
   }
 
   @Override
   protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
     String rawKey = request.getHeader(properties.header());
-    if (!methods.contains(request.getMethod().toUpperCase(Locale.ROOT)) || !inScope(request)
-        || (rawKey == null || rawKey.isBlank()) && !properties.requireKey()) {
+    PathContainer path = PathContainer.parsePath(request.getRequestURI().substring(request.getContextPath().length()));
+    boolean requiredHere = matches(requireKeyPaths, path);
+    boolean inScope = paths.isEmpty() || matches(paths, path) || requiredHere;
+    if (!methods.contains(request.getMethod().toUpperCase(Locale.ROOT)) || !inScope
+        || (rawKey == null || rawKey.isBlank()) && !(properties.requireKey() || requiredHere)) {
       chain.doFilter(request, response);
       return;
     }
@@ -273,12 +280,8 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     return code == null ? "idempotency.unavailable" : code;
   }
 
-  private boolean inScope(HttpServletRequest request) {
-    if (paths.isEmpty()) {
-      return true;
-    }
-    PathContainer path = PathContainer.parsePath(request.getRequestURI().substring(request.getContextPath().length()));
-    return paths.stream().anyMatch(pattern -> pattern.matches(path));
+  private static boolean matches(List<PathPattern> patterns, PathContainer path) {
+    return patterns.stream().anyMatch(pattern -> pattern.matches(path));
   }
 
   /** Lowercased, deduplicated, sorted: header order and case never matter. */
