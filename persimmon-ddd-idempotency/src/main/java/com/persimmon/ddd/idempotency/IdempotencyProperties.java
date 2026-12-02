@@ -31,5 +31,7 @@ public record IdempotencyProperties(
     @DefaultValue List<String> paths,
     /* Path patterns, in the same syntax, where an unsafe request without a key is refused (400 idempotency.key-required) even with require-key off. A listed path is in scope even when paths does not cover it. */
     @DefaultValue List<String> requireKeyPaths,
+    /* Path patterns, in the same syntax, where the 503 for a claim the store cannot take carries the code the handler's own 503 would carry, whatever unavailable-code says. */
+    @DefaultValue List<String> handlerUnavailableCodePaths,
     /* The code of the 503 for a claim the store cannot take. Blank: the code the handler's own 503 would carry (persimmon.ddd.web.unavailable.codes / code), idempotency.unavailable when none is configured. */
     @DefaultValue("idempotency.unavailable") String unavailableCode) {}

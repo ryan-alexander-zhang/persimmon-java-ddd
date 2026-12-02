@@ -58,7 +58,7 @@ import org.springframework.web.util.pattern.PathPatternParser;
  * until its outcome is reconciled; it never permits automatic re-execution. A claim that fails
  * because the store is unavailable is 503 {@code idempotency.unavailable} with {@code Retry-After};
  * {@code unavailable-code} names another code, or, blank, takes the one the handler's own 503 would
- * carry ({@link UnavailableCodes}).
+ * carry ({@link UnavailableCodes}), as it always does on {@code handler-unavailable-code-paths}.
  * The filter mints each claim's token, so a claim that threw (it may have landed) and a release
  * that failed go to the {@link ReleaseQueue}, which retries them: the request was not handed on.
  * A failure to keep the handler's answer leaves the claim pending and still sends that answer. Responses of 429 and 5xx are not stored, so the client
@@ -83,6 +83,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final UnavailableCodes unavailableCodes;
   private final List<PathPattern> paths;
   private final List<PathPattern> requireKeyPaths;
+  private final List<PathPattern> handlerUnavailableCodePaths;
 
   /** JDBC unavailability only, 1s {@code Retry-After}; nothing drains its {@link ReleaseQueue}. */
   public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
@@ -113,6 +114,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     this.keyScopeHeaders = normalized(properties.keyScopeHeaders());
     this.paths = properties.paths().stream().map(PathPatternParser.defaultInstance::parse).toList();
     this.requireKeyPaths = properties.requireKeyPaths().stream().map(PathPatternParser.defaultInstance::parse).toList();
+    this.handlerUnavailableCodePaths = properties.handlerUnavailableCodePaths().stream().map(PathPatternParser.defaultInstance::parse).toList();
   }
 
   @Override
@@ -159,7 +161,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       log.warn("event=idempotency_decision outcome=unavailable stage=claim error_type={} cause_type={}",
           e.getClass().getName(), cause.getClass().getName());
       response.setHeader(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());
-      problem(response, HttpStatus.SERVICE_UNAVAILABLE, "/problems/service-unavailable", unavailableCode(request), UnavailableDependencies.DETAIL);
+      problem(response, HttpStatus.SERVICE_UNAVAILABLE, "/problems/service-unavailable", unavailableCode(request, path), UnavailableDependencies.DETAIL);
       return;
     }
     switch (claim) {
@@ -272,8 +274,8 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         source, status, failure.getClass().getName());
   }
 
-  private String unavailableCode(HttpServletRequest request) {
-    String code = properties.unavailableCode();
+  private String unavailableCode(HttpServletRequest request, PathContainer path) {
+    String code = matches(handlerUnavailableCodePaths, path) ? null : properties.unavailableCode();
     if (code == null || code.isBlank()) {
       code = unavailableCodes.of(request);
     }
