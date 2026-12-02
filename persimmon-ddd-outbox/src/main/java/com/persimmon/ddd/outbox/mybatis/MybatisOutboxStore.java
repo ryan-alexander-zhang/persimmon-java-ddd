@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.persimmon.ddd.outbox.OutboxMessage;
 import com.persimmon.ddd.outbox.OutboxStore;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,8 +35,8 @@ public class MybatisOutboxStore implements OutboxStore {
 
   @Override
   public List<OutboxMessage> claim(
-      Instant now, int maxAttempts, int batchSize, String token, Instant leaseUntil) {
-    List<String> candidates = outbox.selectClaimable(maxAttempts, now, batchSize);
+      Instant dueBy, Instant leaseNow, int maxAttempts, int batchSize, String token, Instant leaseUntil) {
+    List<String> candidates = outbox.selectClaimable(maxAttempts, dueBy, leaseNow, batchSize);
     if (candidates.isEmpty()) {
       return List.of();
     }
@@ -44,7 +45,7 @@ public class MybatisOutboxStore implements OutboxStore {
         new UpdateWrapper<OutboxRecord>()
             .in("event_id", candidates)
             .eq("sent", false)
-            .and(w -> w.isNull("lease_until").or().le("lease_until", now))
+            .and(w -> w.isNull("lease_until").or().le("lease_until", leaseNow))
             .set("lease_token", token)
             .set("lease_until", leaseUntil));
     return outbox
@@ -58,27 +59,36 @@ public class MybatisOutboxStore implements OutboxStore {
   }
 
   @Override
-  public void markSent(List<String> eventIds, Instant sentAt) {
+  public void renew(Collection<String> tokens, Instant leaseUntil) {
+    if (tokens.isEmpty()) {
+      return;
+    }
     outbox.update(
         null,
-        unleased(new UpdateWrapper<OutboxRecord>().in("event_id", eventIds))
-            .set("sent", true)
-            .set("sent_at", sentAt));
+        new UpdateWrapper<OutboxRecord>().in("lease_token", tokens).eq("sent", false).set("lease_until", leaseUntil));
   }
 
   @Override
-  public void scheduleRetry(String eventId, Instant nextAttemptAt) {
-    outbox.update(
-        null,
-        unleased(new UpdateWrapper<OutboxRecord>().eq("event_id", eventId))
-            .setSql("attempts = attempts + 1")
-            .set("next_attempt_at", nextAttemptAt));
+  public boolean markSent(String eventId, String token, Instant sentAt) {
+    return outbox.update(null, unleased(held(eventId, token)).set("sent", true).set("sent_at", sentAt)) == 1;
   }
 
+  @Override
+  public boolean scheduleRetry(String eventId, String token, Instant nextAttemptAt) {
+    return outbox.update(
+            null,
+            unleased(held(eventId, token)).setSql("attempts = attempts + 1").set("next_attempt_at", nextAttemptAt))
+        == 1;
+  }
+
+  /** The row leaves the outbox first, so a worker that lost it writes no dead letter. */
   @Override
   @Transactional
-  public void deadLetter(
-      OutboxMessage message, int attempts, DeadLetterReason reason, String lastError, Instant failedAt) {
+  public boolean deadLetter(
+      OutboxMessage message, String token, int attempts, DeadLetterReason reason, String lastError, Instant failedAt) {
+    if (outbox.delete(new QueryWrapper<OutboxRecord>().eq("event_id", message.eventId()).eq("lease_token", token)) != 1) {
+      return false;
+    }
     DeadLetterRecord row = new DeadLetterRecord();
     copy(message, row);
     row.setAttempts(attempts);
@@ -86,7 +96,7 @@ public class MybatisOutboxStore implements OutboxStore {
     row.setLastError(lastError);
     row.setFailedAt(failedAt);
     deadLetters.insert(row);
-    outbox.delete(new QueryWrapper<OutboxRecord>().eq("event_id", message.eventId()));
+    return true;
   }
 
   @Override
@@ -156,21 +166,29 @@ public class MybatisOutboxStore implements OutboxStore {
     return ids.isEmpty() ? 0 : outbox.deleteByIds(ids);
   }
 
-  /** Portable across vendors (no DELETE ... LIMIT): deletes up to the {@code limit}-th oldest timestamp, ties included. */
+  /**
+   * Portable across vendors (no DELETE ... LIMIT): deletes up to the {@code limit}-th oldest timestamp, ties included,
+   * skipping the records of a message still dead-lettered.
+   */
   @Override
   public int deleteInboxBefore(Instant processedBefore, int limit) {
     List<InboxRecord> oldest =
         inbox.selectList(
-            new QueryWrapper<InboxRecord>()
+            deletable(processedBefore)
                 .select("processed_at")
-                .lt("processed_at", processedBefore)
                 .orderByAsc("processed_at")
                 .last("LIMIT " + limit));
     if (oldest.isEmpty()) {
       return 0;
     }
     Instant bound = oldest.get(oldest.size() - 1).getProcessedAt();
-    return inbox.delete(new QueryWrapper<InboxRecord>().lt("processed_at", processedBefore).le("processed_at", bound));
+    return inbox.delete(deletable(processedBefore).le("processed_at", bound));
+  }
+
+  private static QueryWrapper<InboxRecord> deletable(Instant processedBefore) {
+    return new QueryWrapper<InboxRecord>()
+        .lt("processed_at", processedBefore)
+        .notExists("SELECT 1 FROM persimmon_dead_letter d WHERE d.event_id = persimmon_inbox.message_key");
   }
 
   @Override
@@ -186,6 +204,10 @@ public class MybatisOutboxStore implements OutboxStore {
   public boolean seen(String consumer, String source, String messageKey) {
     return inbox.exists(
         new QueryWrapper<InboxRecord>().eq("consumer", consumer).eq("source", source).eq("message_key", messageKey));
+  }
+
+  private static UpdateWrapper<OutboxRecord> held(String eventId, String token) {
+    return new UpdateWrapper<OutboxRecord>().eq("event_id", eventId).eq("lease_token", token).eq("sent", false);
   }
 
   private static UpdateWrapper<OutboxRecord> unleased(UpdateWrapper<OutboxRecord> wrapper) {

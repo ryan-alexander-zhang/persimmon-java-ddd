@@ -12,7 +12,7 @@ class OutboxPropertiesTest {
   void routesMatchExactlyThenByTheLongestPrefix() {
     OutboxProperties p =
         new OutboxProperties(
-            100, 4, 10, Duration.ofSeconds(1), Duration.ofMinutes(5),
+            100, 4, 10, Duration.ofSeconds(1), Duration.ofMinutes(5), Duration.ofMinutes(5), Duration.ofSeconds(30),
             new OutboxProperties.Retry(Duration.ofSeconds(1), Duration.ofMinutes(1)),
             new OutboxProperties.Cleanup(false, Duration.ofDays(7), Duration.ofDays(30), 500, Duration.ofHours(1)),
             Map.of("ordering.*", "ordering.events", "ordering.OrderShipped", "shipping.events", "ordering.Order*", "orders"));

@@ -1,6 +1,7 @@
 package com.persimmon.ddd.outbox;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -16,22 +17,33 @@ public interface OutboxStore {
     insert(message, createdAt, null);
   }
 
-  /** Inside the caller's transaction; a {@code dueAt} keeps the row from being claimed before then. */
+  /**
+   * Inside the caller's transaction. {@code createdAt} is the row's place in its subject's queue and
+   * in claim order; a {@code dueAt} keeps the row from being claimed before then.
+   */
   void insert(OutboxMessage message, Instant createdAt, Instant dueAt);
 
   /**
-   * Leases up to {@code batchSize} due rows for {@code token} until {@code leaseUntil}, oldest
-   * first, never a row whose subject still has an older unsent row, and returns them.
+   * Leases up to {@code batchSize} rows due by {@code dueBy} whose lease, if any, has run out by
+   * {@code leaseNow}, oldest first, never a row whose subject still has an older unsent row, and
+   * returns them. {@code dueBy} is the application's clock; {@code leaseNow} and {@code leaseUntil}
+   * are the wall clock, so moving the application's clock never frees a live lease.
    */
-  List<OutboxMessage> claim(Instant now, int maxAttempts, int batchSize, String token, Instant leaseUntil);
+  List<OutboxMessage> claim(
+      Instant dueBy, Instant leaseNow, int maxAttempts, int batchSize, String token, Instant leaseUntil);
 
-  void markSent(List<String> eventIds, Instant sentAt);
+  /** Extends to {@code leaseUntil} the lease of every unsent row one of {@code tokens} still holds. */
+  void renew(Collection<String> tokens, Instant leaseUntil);
 
-  /** Counts the attempt, schedules the next one and drops the lease. */
-  void scheduleRetry(String eventId, Instant nextAttemptAt);
+  /** Marks the row sent and drops its lease, only while {@code token} holds it; false if it does not. */
+  boolean markSent(String eventId, String token, Instant sentAt);
 
-  /** Moves the row to the dead-letter table. */
-  void deadLetter(OutboxMessage message, int attempts, DeadLetterReason reason, String lastError, Instant failedAt);
+  /** Counts the attempt, schedules the next one and drops the lease, only while {@code token} holds it. */
+  boolean scheduleRetry(String eventId, String token, Instant nextAttemptAt);
+
+  /** Moves the row to the dead-letter table, only while {@code token} holds it; false if it does not. */
+  boolean deadLetter(
+      OutboxMessage message, String token, int attempts, DeadLetterReason reason, String lastError, Instant failedAt);
 
   /** A dead letter without its payload, for operators. */
   record DeadLetter(
@@ -55,7 +67,10 @@ public interface OutboxStore {
 
   int deleteSentBefore(Instant sentBefore, int limit);
 
-  /** Deletes about {@code limit} of the oldest inbox records processed before the cutoff. */
+  /**
+   * Deletes about {@code limit} of the oldest inbox records processed before the cutoff, never one of
+   * a message still in the dead-letter table, so its replay still skips the contexts that succeeded.
+   */
   int deleteInboxBefore(Instant processedBefore, int limit);
 
   /** Records the message for the consumer; true when it was already recorded. */

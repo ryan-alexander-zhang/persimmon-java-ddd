@@ -10,6 +10,9 @@ public interface OutboxMetrics {
 
   void deadLettered(String type, OutboxStore.DeadLetterReason reason);
 
+  /** A delivery has run longer than {@code stuck-after}; reported once per delivery. */
+  default void stuck(String type) {}
+
   OutboxMetrics NOOP =
       new OutboxMetrics() {
         @Override

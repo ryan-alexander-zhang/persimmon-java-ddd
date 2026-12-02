@@ -16,8 +16,12 @@ public record OutboxProperties(
     @DefaultValue("10") int maxAttempts,
     /* Pause between polls. */
     @DefaultValue("1s") Duration pollDelay,
-    /* How long a claimed row stays invisible to other instances. */
+    /* How long a claimed row stays invisible to other instances without renewal: the wait before another instance takes over the rows of one that died. The poller renews it while a row is delivered. Wall-clock time. */
     @DefaultValue("5m") Duration lease,
+    /* A delivery running longer than this is logged and counted as persimmon.outbox.stuck; give handlers timeouts shorter than it. */
+    @DefaultValue("5m") Duration stuckAfter,
+    /* How long stopping the poller waits for running rows; one still running after it is delivered again once its lease runs out. */
+    @DefaultValue("30s") Duration shutdownTimeout,
     @DefaultValue Retry retry,
     @DefaultValue Cleanup cleanup,
     /* Event type (exact, or a prefix ending in '*' such as "ordering.*") -> external destination. Unrouted types stay in process. */
@@ -40,7 +44,7 @@ public record OutboxProperties(
   public record Cleanup(
       @DefaultValue("false") boolean enabled,
       @DefaultValue("7d") Duration retention,
-      /* Must outlive the longest possible redelivery (a broker's retention); the inbox is the only dedup. */
+      /* Must outlive the longest possible redelivery (a broker's retention); the inbox is the only dedup. A dead letter's records stay until it is replayed or discarded. */
       @DefaultValue("30d") Duration inboxRetention,
       @DefaultValue("500") int batchSize,
       @DefaultValue("1h") Duration pollDelay) {}

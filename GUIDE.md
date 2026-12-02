@@ -356,6 +356,15 @@ wire name so a rename does not strand rows already scheduled:
 public record CancelUnconfirmedOrder(@NotBlank String orderId) implements Command<Void> {}
 ```
 
+`schedule(command, at, context, subject)` also queues it with a subject: pass the id of the aggregate
+the command changes, the subject that aggregate's integration events carry. The command joins
+that subject's queue when it falls due: it runs after every row of the subject written before
+then, and no later row of the subject runs beside it, in this instance or another. A command due
+in a month holds nothing back until then. The queue follows the order rows are written in, so the
+transactions writing one subject's rows must not overlap; they don't when each changes that
+aggregate, whose version makes them one after another. Without a subject a scheduled command is
+ordered against nothing, not even another command for the same aggregate.
+
 A handler that waits on something slow outside the database (a payment provider, up to tens of
 seconds) must not hold a connection while it waits. Mark its command `ManagesOwnTransactions`:
 
@@ -404,11 +413,13 @@ Properties, with defaults:
 | `persimmon.ddd.outbox.workers` | 1 | the relay's own threads, one row each; a slow row holds only its own. Above 1, rows of different subjects run at once: check the list under Throughput first |
 | `persimmon.ddd.outbox.batch-size` | 100 | most rows one claim leases; `OutboxRelay.relay()` leases this many and delivers them on the caller's thread |
 | `persimmon.ddd.outbox.poll-delay` | 1s | pause between polls when the last one found nothing |
-| `persimmon.ddd.outbox.lease` | 5m | how long a claimed row is invisible to other instances |
+| `persimmon.ddd.outbox.lease` | 5m | wall-clock time a claimed row stays with its instance without renewal: how long the rows of an instance that died wait before another takes them over. The relay renews it every lease/3 while the row is being delivered, so a slow row is never taken over while it runs |
+| `persimmon.ddd.outbox.stuck-after` | 5m | a delivery running longer is logged at WARN and counted in `persimmon.outbox.stuck`, once |
+| `persimmon.ddd.outbox.shutdown-timeout` | 30s | how long stopping waits for running rows; keep it under the pod's termination grace period, minus the rest of shutdown |
 | `persimmon.ddd.outbox.max-attempts` | 10 | transient failures before dead-lettering |
 | `persimmon.ddd.outbox.retry.base-backoff` / `max-backoff` | 1s / 1m | exponential with jitter |
 | `persimmon.ddd.outbox.cleanup.enabled` | false | purge sent rows and old inbox records |
-| `persimmon.ddd.outbox.cleanup.retention` / `inbox-retention` | 7d / 30d | inbox retention must exceed the broker's |
+| `persimmon.ddd.outbox.cleanup.retention` / `inbox-retention` | 7d / 30d | inbox retention must exceed the broker's; a dead letter's inbox records stay until it is replayed or discarded |
 | `persimmon.ddd.outbox.routes` | {} | type or prefix → destination |
 | `persimmon.ddd.outbox.relay-enabled` | true | false in tests that call `OutboxRelay.relay()` themselves |
 | `persimmon.ddd.command.conflict-retries` | 3 | optimistic-lock retries |
@@ -426,9 +437,11 @@ Properties, with defaults:
 | `persimmon.ddd.flyway.enabled` | true | |
 
 Metrics (Micrometer, when a `MeterRegistry` exists): `persimmon.outbox.pending`,
-`persimmon.outbox.lag.seconds` (age of the oldest unsent row), `persimmon.outbox.dead_letters`,
-`persimmon.outbox.dispatch` (timer by type), `persimmon.outbox.retried`,
-`persimmon.outbox.dead_lettered` (by type and reason). Alert on lag and dead letters.
+`persimmon.outbox.lag.seconds` (how long the oldest unsent row has waited; a scheduled command
+counts from when it fell due), `persimmon.outbox.dead_letters`, `persimmon.outbox.dispatch` (timer
+by type), `persimmon.outbox.retried`, `persimmon.outbox.dead_lettered` (by type and reason),
+`persimmon.outbox.stuck` (by type: deliveries running past `stuck-after`). Alert on lag, dead
+letters and any stuck delivery.
 
 Dead letters: `GET /actuator/outbox` lists them (newest first, with the last error),
 `POST /actuator/outbox/{eventId}` replays one, `DELETE` discards it. Expose it with
@@ -439,8 +452,21 @@ Throughput: per instance, one claimer thread leases as many rows as there are id
 `@Scheduled` thread. Rows of one subject stay in order: none is leased while an older one of its
 subject is unsent, so two never run at once. Several instances lease disjoint rows the same way.
 
-Order has limits. A scheduled command has no subject, so it is ordered against nothing, not even
-another command for the same key. A dead letter that is replayed goes back in as a new row
+Leases run on the wall clock, never on the application's `Clock` bean, so a test clock moved
+forward frees no row that is still being delivered. While a row is delivered its lease is renewed,
+and only the holder of the lease may mark the row sent, retry it or dead-letter it; a worker that
+lost its lease (a database outage longer than the lease) changes nothing and logs a warning. So a
+row runs twice at once only when its instance stopped renewing: it died, or could not reach the
+database for a whole lease.
+
+A delivery that never returns keeps its row, and with it its subject, until its instance stops.
+Give every outside call a handler makes (HTTP, SMTP, a payment provider) a timeout shorter than
+`stuck-after`, so a hang becomes a failure that is retried and dead-lettered. If
+`persimmon.outbox.stuck` fires anyway, restart the instance the log names; its rows are taken
+over once their lease runs out.
+
+Order has limits. A scheduled command without a subject is ordered against nothing, not even
+another command for the same aggregate; give it one (section 8). A dead letter that is replayed goes back in as a new row
 written now, so it runs after rows of its subject written since: order per subject does not
 survive a replay. A row in backoff holds back only later rows of its own subject.
 
@@ -462,10 +488,11 @@ and before running more than one instance:
   traffic) allow the extra parallel calls?
 
 A listener that does slow work can also hand it off and return. On shutdown the claimer stops and
-running rows get 30s to finish; one still running keeps its lease and is delivered again after it.
+running rows get `shutdown-timeout` (30s) to finish; one still running is delivered again once its
+lease, no longer renewed, runs out.
 
-Failure semantics in one line: at least once, in order per subject (scheduled commands and
-replayed dead letters aside), deduplicated per context by the inbox, a lost optimistic lock
+Failure semantics in one line: at least once, in order per subject (scheduled commands without a
+subject and replayed dead letters aside), deduplicated per context by the inbox, a lost optimistic lock
 retried at once, then retried with backoff, dead-lettered with the last error, traced as a child span of the
 request that wrote the row.
 

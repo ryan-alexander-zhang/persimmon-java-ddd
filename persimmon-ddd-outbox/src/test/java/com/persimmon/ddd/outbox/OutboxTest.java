@@ -75,6 +75,8 @@ public class OutboxTest {
     /** The listener waits on this gate for an event of this subject. */
     volatile String gatedSubject;
     volatile java.util.concurrent.CountDownLatch gate;
+    /** Counted down when the listener reaches the gate. */
+    final java.util.concurrent.Semaphore atGate = new java.util.concurrent.Semaphore(0);
     final List<TenantId> tenants = new ArrayList<>();
     final List<CommandContext> cancelled = new ArrayList<>();
     /** Per look-up: whether a transaction or a bound connection surrounded its handler. */
@@ -124,6 +126,7 @@ public class OutboxTest {
         throw failWith;
       }
       if (envelope.subject().equals(gatedSubject)) {
+        atGate.release();
         try {
           gate.await(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -146,6 +149,9 @@ public class OutboxTest {
   @Autowired JdbcTemplate jdbc;
   @Autowired MeterRegistry meters;
   @Autowired OutboxEndpoint endpoint;
+  @Autowired OutboxDispatcher dispatcher;
+  @Autowired OutboxProperties properties;
+  @Autowired OutboxMetrics outboxMetrics;
 
   @BeforeEach
   void clean() {
@@ -163,6 +169,7 @@ public class OutboxTest {
     inventory.conflictsLeft = 0;
     app.failWith = null;
     app.gatedSubject = null;
+    app.atGate.drainPermits();
   }
 
   private void publish(IntegrationEvent event) {
@@ -377,7 +384,7 @@ public class OutboxTest {
           long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
           while (total.get() < rows && System.nanoTime() < deadline) {
             Instant now = Instant.now();
-            for (OutboxMessage m : store.claim(now, 10, 5, UUID.randomUUID().toString(), now.plus(Duration.ofMinutes(5)))) {
+            for (OutboxMessage m : store.claim(now, now, 10, 5, UUID.randomUUID().toString(), now.plus(Duration.ofMinutes(5)))) {
               if (!seen.add(m.eventId())) {
                 duplicates.add(m.eventId());
               }
@@ -421,7 +428,8 @@ public class OutboxTest {
           long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
           while (sent.get() < rows && System.nanoTime() < deadline) {
             Instant now = Instant.now();
-            List<OutboxMessage> batch = store.claim(now, 10, 5, UUID.randomUUID().toString(), now.plus(Duration.ofMinutes(5)));
+            String token = UUID.randomUUID().toString();
+            List<OutboxMessage> batch = store.claim(now, now, 10, 5, token, now.plus(Duration.ofMinutes(5)));
             claims.incrementAndGet();
             if (batch.isEmpty()) {
               emptyClaims.incrementAndGet();
@@ -443,7 +451,7 @@ public class OutboxTest {
                   .add(m.payload().contains("\"lines\":1") ? 1 : m.payload().contains("\"lines\":2") ? 2 : 3);
               inFlight.remove(m.subject(), m.eventId());
             }
-            store.markSent(batch.stream().map(OutboxMessage::eventId).toList(), Instant.now());
+            batch.forEach(m -> store.markSent(m.eventId(), token, Instant.now()));
             sent.addAndGet(batch.size());
           }
         }));
@@ -612,5 +620,162 @@ public class OutboxTest {
     assertEquals(4 * perEvent, store.deleteInboxBefore(cutoff, 1), "one timestamp shared by the old rows: all of them go");
     assertEquals(0, store.deleteInboxBefore(cutoff, 100));
     assertEquals(perEvent, count("persimmon_inbox"), "the fresh event's records stay");
+  }
+
+  /** A relay whose due times follow {@code due} and whose leases follow {@code leases}. */
+  private OutboxRelay relayOn(java.time.Clock due, java.time.Clock leases) {
+    return new OutboxRelay(
+        store, dispatcher, FailureClassifier.DEFAULT,
+        new RetryBackoff(properties.retry().baseBackoff(), properties.retry().maxBackoff()),
+        due, properties, TraceContextCarrier.NOOP, outboxMetrics, leases);
+  }
+
+  /** A wall clock the test moves. */
+  static final class MovableClock extends java.time.Clock {
+    private volatile Instant now;
+
+    MovableClock(Instant now) {
+      this.now = now;
+    }
+
+    void advance(Duration by) {
+      now = now.plus(by);
+    }
+
+    @Override
+    public java.time.ZoneId getZone() {
+      return java.time.ZoneOffset.UTC;
+    }
+
+    @Override
+    public java.time.Clock withZone(java.time.ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return now;
+    }
+  }
+
+  @Test
+  void aScheduledCommandWithASubjectWaitsBehindItsSubjectsEarlierRows() {
+    publish(new OrderPlaced("o-1", 1));
+    tx.executeWithoutResult(s -> scheduler.schedule(new CancelOrder("o-1"), Instant.now().minusSeconds(1), CommandContext.root("c"), "o-1"));
+    app.failWith = new IllegalStateException("down");
+    assertEquals(1, relay.relay(), "the event is claimed; the due command waits behind it");
+    assertEquals(List.of(), app.cancelled);
+
+    app.failWith = null;
+    jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL WHERE source <> ?", ScheduledCommandWriter.SOURCE);
+    assertEquals(1, relay.relay(), "the event's retry, alone");
+    assertEquals(List.of(), app.cancelled);
+    assertEquals(1, relay.relay());
+    assertEquals(1, app.cancelled.size());
+  }
+
+  @Test
+  void aCommandScheduledForLaterJoinsItsSubjectsQueueOnlyWhenDue() {
+    tx.executeWithoutResult(s -> scheduler.schedule(new CancelOrder("o-1"), Instant.now().plus(Duration.ofHours(1)), CommandContext.root("c"), "o-1"));
+    publish(new OrderPlaced("o-1", 1));
+    assertEquals(1, relay.relay(), "the event written after it is not held by a command due in an hour");
+    assertEquals(1, app.received.size());
+    assertEquals(0.0, meters.get("persimmon.outbox.lag.seconds").gauge().value(), "a command not yet due is no backlog");
+  }
+
+  @Test
+  void aWorkerWhoseRowWasTakenOverCanNeitherFinishRetryNorDeadLetterIt() {
+    publish(new OrderPlaced("o-1", 1));
+    Instant now = Instant.now();
+    OutboxMessage row = store.claim(now, now, 10, 10, "A", now.plusSeconds(1)).get(0);
+    Instant later = now.plusSeconds(2);
+    assertEquals(1, store.claim(later, later, 10, 10, "B", later.plus(Duration.ofMinutes(5))).size());
+
+    assertFalse(store.markSent(row.eventId(), "A", later));
+    assertFalse(store.scheduleRetry(row.eventId(), "A", later));
+    assertFalse(store.deadLetter(row, "A", 1, OutboxStore.DeadLetterReason.PERMANENT, "x", later));
+    Map<String, Object> held = row("persimmon_outbox", "id");
+    assertEquals("B", held.get("LEASE_TOKEN"));
+    assertEquals(false, held.get("SENT"));
+    assertEquals(0, held.get("ATTEMPTS"));
+    assertEquals(0, count("persimmon_dead_letter"));
+    assertTrue(store.markSent(row.eventId(), "B", later), "the holder finishes it");
+  }
+
+  @Test
+  void aDomainClockMovedPastTheLeaseNeverTakesALiveRow() {
+    publish(new OrderPlaced("o-1", 1));
+    java.time.Clock wall = java.time.Clock.systemUTC();
+    assertEquals(1, relayOn(wall, wall).claim(10).rows().size());
+    OutboxRelay dayAhead = relayOn(java.time.Clock.offset(wall, Duration.ofDays(1)), wall);
+    assertEquals(List.of(), dayAhead.claim(10).rows(), "the lease runs on the wall clock, not the domain one");
+  }
+
+  @Test
+  void aRowStillBeingDeliveredKeepsItsLeaseAndIsReportedOnceItRunsLong() throws Exception {
+    MovableClock wall = new MovableClock(Instant.now());
+    OutboxRelay mine = relayOn(java.time.Clock.systemUTC(), wall);
+    app.gate = new java.util.concurrent.CountDownLatch(1);
+    app.gatedSubject = "o-1";
+    publish(new OrderPlaced("o-1", 1));
+    OutboxRelay.Claim claim = mine.claim(10);
+    ExecutorService thread = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> delivering = thread.submit(() -> mine.deliver(claim.rows().get(0), claim.token()));
+      assertTrue(app.atGate.tryAcquire(10, TimeUnit.SECONDS), "the delivery is running");
+      double stuckBefore = counter("persimmon.outbox.stuck");
+      wall.advance(Duration.ofMinutes(4));
+      mine.renewLeases();
+      wall.advance(Duration.ofMinutes(2));
+      assertEquals(List.of(), relayOn(java.time.Clock.systemUTC(), wall).claim(10).rows(),
+          "six minutes in, a five-minute lease renewed at four still holds");
+      mine.renewLeases();
+      mine.renewLeases();
+      assertEquals(stuckBefore + 1, counter("persimmon.outbox.stuck"), "running past stuck-after is reported once");
+
+      app.gate.countDown();
+      delivering.get(10, TimeUnit.SECONDS);
+      assertEquals(true, row("persimmon_outbox", "id").get("SENT"));
+    } finally {
+      app.gate.countDown();
+      thread.shutdownNow();
+    }
+  }
+
+  @Test
+  void stoppingThePollerWaitsForARunningRowNoLongerThanTheShutdownTimeout() throws Exception {
+    app.gate = new java.util.concurrent.CountDownLatch(1);
+    app.gatedSubject = "o-1";
+    publish(new OrderPlaced("o-1", 1));
+    OutboxAutoConfiguration.RelayPoller poller =
+        new OutboxAutoConfiguration.RelayPoller(relay, 1, 100, Duration.ofMillis(20), Duration.ofMillis(300));
+    poller.start();
+    try {
+      await(() -> jdbc.queryForObject("SELECT COUNT(*) FROM persimmon_outbox WHERE lease_token IS NOT NULL", Integer.class) == 1,
+          "o-1 leased");
+      long started = System.nanoTime();
+      poller.stop();
+      long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+      assertTrue(took >= 250 && took < 5000, "stop waited about the shutdown timeout, not 30s: " + took + "ms");
+    } finally {
+      app.gate.countDown();
+      await(() -> app.received.size() == 1, "o-1 finishes after stop");
+    }
+  }
+
+  @Test
+  void cleanupKeepsTheInboxRecordsOfADeadLetterSoItsReplaySkipsTheContextsThatSucceeded() {
+    publish(new OrderPlaced("o-1", 1));
+    inventory.failWith = new PermanentDispatchException("inventory refuses o-1");
+    relay.relay();
+    String eventId = (String) row("persimmon_dead_letter", "id").get("EVENT_ID");
+    jdbc.update("UPDATE persimmon_inbox SET processed_at = ?", java.sql.Timestamp.from(Instant.now().minus(Duration.ofDays(60))));
+    assertEquals(0, store.deleteInboxBefore(Instant.now().minus(Duration.ofDays(30)), 100), "kept while the dead letter may be replayed");
+
+    inventory.failWith = null;
+    store.replay(eventId, Instant.now());
+    relay.relay();
+    assertEquals(List.of("o-1"), billing.invoiced, "billing, which had succeeded, is not run again");
+    assertEquals(List.of("o-1"), inventory.reserved);
   }
 }

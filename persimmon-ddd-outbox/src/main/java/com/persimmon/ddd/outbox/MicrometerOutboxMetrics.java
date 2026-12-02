@@ -9,9 +9,10 @@ import java.time.Duration;
 
 /**
  * {@code persimmon.outbox.dispatch} (timer, by type), {@code persimmon.outbox.retried} and
- * {@code persimmon.outbox.dead_lettered} (counters, by type and reason), and three gauges read from
+ * {@code persimmon.outbox.dead_lettered} (counters, by type and reason), {@code
+ * persimmon.outbox.stuck} (counter by type: deliveries running past stuck-after), and three gauges read from
  * the store on each scrape: {@code persimmon.outbox.pending} rows not yet sent, {@code
- * persimmon.outbox.lag.seconds} age of the oldest of them, {@code persimmon.outbox.dead_letters}.
+ * persimmon.outbox.lag.seconds} how long the oldest of them has waited (a scheduled command from when it fell due), {@code persimmon.outbox.dead_letters}.
  */
 public final class MicrometerOutboxMetrics implements OutboxMetrics {
   private final MeterRegistry registry;
@@ -25,7 +26,7 @@ public final class MicrometerOutboxMetrics implements OutboxMetrics {
             "persimmon.outbox.lag.seconds",
             store,
             s -> s.oldestPendingCreatedAt().map(t -> Math.max(0.0, Duration.between(t, clock.instant()).toMillis() / 1000.0)).orElse(0.0))
-        .description("age of the oldest unsent outbox row")
+        .description("how long the oldest unsent outbox row has been waiting since it was written or, scheduled, since it fell due")
         .register(registry);
     Gauge.builder("persimmon.outbox.dead_letters", store, OutboxStore::countDeadLetters)
         .description("rows in the dead-letter table")
@@ -45,5 +46,10 @@ public final class MicrometerOutboxMetrics implements OutboxMetrics {
   @Override
   public void deadLettered(String type, OutboxStore.DeadLetterReason reason) {
     Counter.builder("persimmon.outbox.dead_lettered").tag("type", type).tag("reason", reason.name()).register(registry).increment();
+  }
+
+  @Override
+  public void stuck(String type) {
+    Counter.builder("persimmon.outbox.stuck").tag("type", type).register(registry).increment();
   }
 }
