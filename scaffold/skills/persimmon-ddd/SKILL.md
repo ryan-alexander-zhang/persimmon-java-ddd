@@ -101,7 +101,10 @@ a `tenant_id VARCHAR(32) NOT NULL DEFAULT '__root__'` column, and the table list
 layer turns it into a problem detail; never write a `@ExceptionHandler`.
 
 **Endpoint.** Thin: build the command or query, send it, map the result. Validation, problem
-details, `X-Request-Id`, `Idempotency-Key` and OpenAPI are already wired.
+details, `X-Request-Id`, `Idempotency-Key` and OpenAPI are already wired. An endpoint that a repeat
+must not run twice (one that takes or moves money, or creates what a double click would duplicate)
+gets its path pattern listed under `persimmon.ddd.idempotency.require-key-paths`, so a request
+without a key is refused with 400 `idempotency.key-required` instead of running unprotected.
 
 ## Running
 
