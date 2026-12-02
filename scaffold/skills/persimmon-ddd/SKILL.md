@@ -75,16 +75,21 @@ integration event instead.
 **Integration event.** Record in `api`, `@EventType(context = "<context>", name = "<Name>",
 version = 1)`, `subject()` returning the aggregate id. Consumer: `@EventListener void
 on(EventEnvelope<TheEvent> e)` in the consuming context's `adapter`. Delivery is at least once,
-per context in its own transaction; make the listener idempotent. To change the shape, bump
+per context in its own transaction; make the listener idempotent, and give every outside call it
+makes (HTTP, SMTP, a provider) a timeout under `persimmon.ddd.outbox.stuck-after` (5m): a call that
+never returns holds its row and its subject. To change the shape, bump
 `version` and add an `EventUpcaster<Old, New>` bean on the consumer.
 
 **Synchronous call across contexts.** Provider puts an interface and record DTOs in its `api`
 module and implements the interface as a bean in `application` (`OrderLookup`,
 `OrderLookupService`); consumer injects the interface.
 
-**Later / deadline.** `scheduler.schedule(new Cmd(...), clock.instant().plus(d), context)` with
+**Later / deadline.** `scheduler.schedule(new Cmd(...), clock.instant().plus(d), context, aggregateId)` with
 `CommandScheduler` and `java.time.Clock` injected; annotate the command `@CommandType("<context>.<Name>")`;
-its handler checks the command still applies (status) and no-ops otherwise. No saga table.
+its handler checks the command still applies (status) and no-ops otherwise. No saga table. The last
+argument is the subject: the id of the aggregate the command changes, as its integration events
+carry it. The command then runs, once due, after that aggregate's earlier rows and never beside
+another of them; leave it out only for a command that touches no one aggregate.
 
 **Table.** Migration under `<context>-infrastructure/src/main/resources/db/migration/<context>/`,
 a `tenant_id VARCHAR(32) NOT NULL DEFAULT '__root__'` column, and the table listed under
