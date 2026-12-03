@@ -226,13 +226,17 @@ the claim stays pending (in-progress, then result-unknown; a write that did land
 client still gets the handler's answer, never a substitute 500.
 Only a response explicitly rejected by `ResponseRetention`, or a claim that threw, releases the
 pending claim. A claim that fails because the store is unreachable (the same rule as the web
-module's 503) answers `503 idempotency.unavailable` with `Retry-After` before the handler runs;
-`persimmon.ddd.idempotency.unavailable-code` names another code, or, set blank, takes the code the
-handler's own 503 would carry (`persimmon.ddd.web.unavailable.codes.<context>`, else `.code`).
-On the paths listed under `persimmon.ddd.idempotency.handler-unavailable-code-paths` it is always
-the handler's code, so an API whose clients never reason about the key answers its own store's
-outage there while another keeps `idempotency.unavailable`.
+module's 503) answers 503 with `Retry-After` before the handler runs, carrying the code the
+handler's own 503 would (`persimmon.ddd.web.unavailable.codes.<context>`, else `.code`;
+`idempotency.unavailable` when neither is set): to the client it is the service's outage, retried
+later with the same key. `persimmon.ddd.idempotency.unavailable-code` names another code for an API
+whose contract already publishes one, on the paths under `unavailable-code-paths` (every path when
+none are listed), e.g. `unavailable-code=idempotency.unavailable` with `unavailable-code-paths=/api2/**`.
 Any other claim failure escapes as before.
+
+0.1.4 changed that 503's default code from `idempotency.unavailable` to the handler's: an app that
+sets a web unavailable code and publishes `idempotency.unavailable` sets `unavailable-code` back,
+on that API's paths only.
 
 0.1.3 moved the filter from `HIGHEST_PRECEDENCE + 40` to -90, after Spring Security. With Spring
 Security, keys stored before the upgrade were scoped to an empty principal, so a retry of such a
@@ -438,8 +442,8 @@ Properties, with defaults:
 | `persimmon.ddd.idempotency.key-scope-headers` | [] | request headers that scope the key next to tenant and principal (e.g. caller and the party the call is for); another value, or absent instead of empty, is another key that runs |
 | `persimmon.ddd.idempotency.paths` | [] | path patterns the filter applies to (Spring MVC syntax, without the context path); none listed, every path |
 | `persimmon.ddd.idempotency.require-key-paths` | [] | path patterns, same syntax, where an unsafe request without a key is 400 `idempotency.key-required` even with `require-key` off; each is in scope even outside `paths` |
-| `persimmon.ddd.idempotency.unavailable-code` | `idempotency.unavailable` | code of the 503 for a claim the store cannot take; blank takes the web module's code for the request's context |
-| `persimmon.ddd.idempotency.handler-unavailable-code-paths` | [] | path patterns, same syntax, where that 503 always takes the web module's code for the request's context, whatever `unavailable-code` says |
+| `persimmon.ddd.idempotency.unavailable-code` | blank | code of the 503 for a claim the store cannot take, on `unavailable-code-paths`; blank, or elsewhere, the web module's code for the request's context (`idempotency.unavailable` when none) |
+| `persimmon.ddd.idempotency.unavailable-code-paths` | [] | path patterns, same syntax, where `unavailable-code` applies; none listed, every path |
 | `persimmon.ddd.idempotency.filter-order` | -90 | the filter's order; authentication must run before it for the key to be scoped by the principal |
 | `persimmon.ddd.web.unavailable.code` / `codes.<context>` | none / {} | `code` of a 503 for an unavailable dependency, per bounded context or for all |
 | `persimmon.ddd.tenancy.*` | off | section 9 |

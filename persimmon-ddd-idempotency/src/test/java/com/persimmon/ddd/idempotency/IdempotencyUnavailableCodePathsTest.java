@@ -23,18 +23,19 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * On {@code handler-unavailable-code-paths} a claim the store cannot take answers the code the
- * handler's own 503 would carry; every other path keeps {@code unavailable-code}.
+ * {@code unavailable-code} applies on {@code unavailable-code-paths} only; elsewhere a claim the store
+ * cannot take answers the code the handler's own 503 would carry.
  */
 @SpringBootTest(properties = {
-    "spring.datasource.url=jdbc:h2:mem:idem-handler-unavailable;DB_CLOSE_DELAY=-1",
+    "spring.datasource.url=jdbc:h2:mem:idem-unavailable-code-paths;DB_CLOSE_DELAY=-1",
     "persimmon.ddd.web.unavailable.code=billing.store-unavailable",
     "persimmon.ddd.web.unavailable.retry-after=2s",
     "persimmon.ddd.idempotency.paths=/api2/**",
     "persimmon.ddd.idempotency.require-key-paths=/bills/*/charges",
-    "persimmon.ddd.idempotency.handler-unavailable-code-paths=/bills/*/charges"})
+    "persimmon.ddd.idempotency.unavailable-code=idempotency.unavailable",
+    "persimmon.ddd.idempotency.unavailable-code-paths=/api2/**"})
 @AutoConfigureMockMvc
-class IdempotencyHandlerUnavailableCodePathsTest {
+class IdempotencyUnavailableCodePathsTest {
   @SpringBootConfiguration
   @EnableAutoConfiguration
   @RestController
@@ -72,7 +73,7 @@ class IdempotencyHandlerUnavailableCodePathsTest {
   @Autowired App app;
 
   @Test
-  void aStoreOutageOnAListedPathAnswersTheHandlersOwnCode() throws Exception {
+  void aStoreOutageOutsideTheListedPathsAnswersTheHandlersOwnCode() throws Exception {
     mvc.perform(post("/bills/b-1/charges").header("Idempotency-Key", "k"))
         .andExpect(status().isServiceUnavailable())
         .andExpect(header().string("Retry-After", "2"))
@@ -81,7 +82,7 @@ class IdempotencyHandlerUnavailableCodePathsTest {
   }
 
   @Test
-  void aStoreOutageElsewhereKeepsTheIdempotencyCode() throws Exception {
+  void aStoreOutageOnAListedPathAnswersTheConfiguredCode() throws Exception {
     mvc.perform(post("/api2/messages").header("Idempotency-Key", "k"))
         .andExpect(status().isServiceUnavailable())
         .andExpect(header().string("Retry-After", "2"))
