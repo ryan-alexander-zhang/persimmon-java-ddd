@@ -8,15 +8,13 @@
     The core of a context's client library: what every client of a persimmon-ddd-web service repeats (an address and
     a credential bound under the client's own prefix, a RestClient from the calling service's builder, the bearer
     credential and acting headers, problem details read into exceptions). No parent: its published POM names nothing
-    of this repository's Spring Boot 3.5 / Java 21 reactor. It compiles for Java 17 against the Spring Boot 4.0.1 BOM;
+    of this repository's Java 21 reactor. It compiles for Java 17 against the Spring Boot 4.0.1 BOM;
     every Spring dependency is provided, so the calling service's versions win, and the enforcer rule fails the build
     on any dependency that would reach a calling service.
-    It runs on Spring Framework 6.1+ as well as 7 (a persimmon-ddd application on Spring Boot 3.5 tests its own
-    clients in process), so it uses only API both lines have; persimmon-ddd-web's ContextClientOnSpring6Test guards it.
   -->
   <groupId>com.persimmon.ddd</groupId>
   <artifactId>persimmon-ddd-client</artifactId>
-  <version>0.1.5-SNAPSHOT</version>
+  <version>0.2.0-SNAPSHOT</version>
   <name>persimmon-ddd-client</name>
   <description>Client core for Spring Boot 4 services calling a persimmon-ddd-web service</description>
   <url>https://github.com/ryan-alexander-zhang/persimmon-java-ddd</url>

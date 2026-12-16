@@ -1,6 +1,6 @@
 package com.persimmon.ddd.idempotency;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.web.ProblemCustomizer;
 import com.persimmon.ddd.web.UnavailableCodes;
 import com.persimmon.ddd.web.UnavailableDependencies;
@@ -38,18 +38,18 @@ public class IdempotencyAutoConfiguration {
 
   @Bean
   @ConditionalOnMissingBean
-  public IdempotencyStore persimmonIdempotencyStore(IdempotencyMapper mapper, ObjectProvider<ObjectMapper> json) {
-    return new MybatisIdempotencyStore(mapper, json.getIfAvailable(ObjectMapper::new), Clock.systemUTC());
+  public IdempotencyStore persimmonIdempotencyStore(IdempotencyMapper mapper, ObjectProvider<JsonMapper> json) {
+    return new MybatisIdempotencyStore(mapper, json.getIfAvailable(JsonMapper::new), Clock.systemUTC());
   }
 
   @Bean
   @ConditionalOnMissingBean(name = "persimmonIdempotencyFilter")
   public FilterRegistrationBean<IdempotencyFilter> persimmonIdempotencyFilter(
-      IdempotencyStore store, IdempotencyProperties properties, ObjectProvider<ObjectMapper> json, ObjectProvider<ResponseRetention> retention,
+      IdempotencyStore store, IdempotencyProperties properties, ObjectProvider<JsonMapper> json, ObjectProvider<ResponseRetention> retention,
       ObjectProvider<ProblemCustomizer> customizers, ObjectProvider<UnavailableDependencies> unavailable, ReleaseQueue releases,
       ObjectProvider<UnavailableCodes> unavailableCodes) {
     FilterRegistrationBean<IdempotencyFilter> registration = new FilterRegistrationBean<>(new IdempotencyFilter(
-        store, properties, json.getIfAvailable(ObjectMapper::new), retention.getIfAvailable(() -> ResponseRetention.DEFAULT),
+        store, properties, json.getIfAvailable(JsonMapper::new), retention.getIfAvailable(() -> ResponseRetention.DEFAULT),
         customizers.orderedStream().toList(),
         unavailable.getIfAvailable(() -> new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1))), releases,
         unavailableCodes.getIfAvailable(() -> UnavailableCodes.fixed(null))));

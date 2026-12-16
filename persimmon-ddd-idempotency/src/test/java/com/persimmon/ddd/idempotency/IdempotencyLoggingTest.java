@@ -22,7 +22,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Claim;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Key;
 import com.persimmon.ddd.idempotency.IdempotencyStore.StoredResponse;
@@ -63,7 +63,7 @@ class IdempotencyLoggingTest {
   private static final Duration TTL = Duration.ofHours(24);
   private static final Duration LEASE = Duration.ofSeconds(150);
   private static final Key KEY = new Key("__root__", "", "key-secret");
-  @Autowired ObjectMapper json;
+  @Autowired JsonMapper json;
   @Autowired IdempotencyMapper mapper;
   @Autowired JdbcTemplate jdbc;
   private MybatisIdempotencyStore store;

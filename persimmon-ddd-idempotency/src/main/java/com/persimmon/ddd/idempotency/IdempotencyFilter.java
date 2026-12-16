@@ -1,6 +1,7 @@
 package com.persimmon.ddd.idempotency;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.exc.JacksonIOException;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Claim;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Key;
@@ -72,7 +73,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
   private final IdempotencyStore store;
   private final IdempotencyProperties properties;
-  private final ObjectMapper json;
+  private final JsonMapper json;
   private final ResponseRetention retention;
   private final List<ProblemCustomizer> customizers;
   private final Set<String> methods;
@@ -87,18 +88,18 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final List<PathPattern> unavailableCodePaths;
 
   /** JDBC unavailability only, 1s {@code Retry-After}; nothing drains its {@link ReleaseQueue}. */
-  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json, ResponseRetention retention,
       List<ProblemCustomizer> customizers) {
     this(store, properties, json, retention, customizers, new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)),
         new ReleaseQueue(store));
   }
 
-  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json, ResponseRetention retention,
       List<ProblemCustomizer> customizers, UnavailableDependencies unavailable, ReleaseQueue releases) {
     this(store, properties, json, retention, customizers, unavailable, releases, UnavailableCodes.fixed(null));
   }
 
-  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, ObjectMapper json, ResponseRetention retention,
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json, ResponseRetention retention,
       List<ProblemCustomizer> customizers, UnavailableDependencies unavailable, ReleaseQueue releases, UnavailableCodes unavailableCodes) {
     this.unavailableCodes = unavailableCodes;
     this.unavailable = unavailable;
@@ -263,7 +264,12 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     response.setStatus(status.value());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
     try {
-      json.writeValue(response.getOutputStream(), body);
+      try {
+        json.writeValue(response.getOutputStream(), body);
+      } catch (JacksonIOException wrapped) {
+        // Jackson 3 wraps the stream's IOException; the container gets it as it was thrown.
+        throw wrapped.getCause() instanceof IOException io ? io : new IOException(wrapped);
+      }
     } catch (IOException | RuntimeException e) {
       logWriteFailure("problem", status.value(), e);
       throw e;

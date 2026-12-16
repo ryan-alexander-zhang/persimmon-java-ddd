@@ -24,6 +24,12 @@ public final class Problems {
   private static final Set<String> RESERVED =
       Set.of("type", "title", "status", "detail", "instance", "code", "errors", "requestId", "traceId");
 
+  /**
+   * The {@code type} of a problem with none of its own. Written out, as Spring Framework 6 did: Spring 7 leaves the
+   * member out, and contracts that require it would refuse the problem.
+   */
+  public static final URI ABOUT_BLANK = URI.create("about:blank");
+
   /** The code of every 400 for input the request carried wrongly: invalid, unreadable or mistyped. */
   public static final String VALIDATION_FAILED = "validation.failed";
 
@@ -69,8 +75,11 @@ public final class Problems {
     return problem;
   }
 
-  /** Adds the current request id and trace id, when the filters and observability set them. */
+  /** Adds the current request id and trace id, when the filters and observability set them, and type about:blank where it has none. */
   public static ProblemDetail stamp(ProblemDetail detail) {
+    if (detail.getType() == null) {
+      detail.setType(ABOUT_BLANK);
+    }
     String requestId = MDC.get(RequestIdFilter.MDC_KEY);
     if (requestId != null) {
       detail.setProperty("requestId", requestId);

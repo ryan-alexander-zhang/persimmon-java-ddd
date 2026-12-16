@@ -1,6 +1,6 @@
 package com.persimmon.ddd.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 
 /** Decides whether a dispatch failure is worth retrying. Declare a bean to replace the default. */
 @FunctionalInterface
@@ -11,7 +11,7 @@ public interface FailureClassifier {
   FailureClassifier DEFAULT =
       error -> {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-          if (cause instanceof PermanentDispatchException || cause instanceof JsonProcessingException) {
+          if (cause instanceof PermanentDispatchException || cause instanceof JacksonException) {
             return true;
           }
           if (cause.getCause() == cause) {

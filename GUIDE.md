@@ -172,7 +172,7 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   `validation.failed` and, where a field is known, `errors[].field` (`cents`, `lines[0].qty`,
   `errors[].code` `typeMismatch` for the type cases, `required` for a missing parameter). Jackson's `ACCEPT_FLOAT_AS_INT` is off, so
   `5607.1` sent for an integer amount is that 400, never truncated to `5607`; a
-  `Jackson2ObjectMapperBuilderCustomizer` bean named `persimmonJacksonCustomizer` replaces this. An unavailable
+  `JsonMapperBuilderCustomizer` bean named `persimmonJacksonCustomizer` replaces this. An unavailable
   dependency answers 503 `/problems/service-unavailable` instead of 500: a JDBC connection or
   timeout failure (`SQLTransientConnectionException`, `SQLNonTransientConnectionException`,
   `SQLTimeoutException`, or any `SQLException` whose SQLState is class `08` or PostgreSQL's

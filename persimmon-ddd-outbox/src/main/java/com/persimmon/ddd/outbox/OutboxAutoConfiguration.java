@@ -1,6 +1,6 @@
 package com.persimmon.ddd.outbox;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.application.Command;
 import com.persimmon.ddd.application.CommandBus;
 import com.persimmon.ddd.application.CommandScheduler;
@@ -57,10 +57,10 @@ import org.springframework.util.ClassUtils;
 @AutoConfiguration(
     afterName = {
       "com.baomidou.mybatisplus.autoconfigure.MybatisPlusAutoConfiguration",
-      "org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration",
+      "org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration",
       // the MeterRegistry the Metrics config waits for
-      "org.springframework.boot.actuate.autoconfigure.metrics.MetricsAutoConfiguration",
-      "org.springframework.boot.actuate.autoconfigure.metrics.CompositeMeterRegistryAutoConfiguration"
+      "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+      "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
     })
 @ConditionalOnBean(SqlSessionFactory.class)
 @EnableConfigurationProperties(OutboxProperties.class)
@@ -109,13 +109,13 @@ public class OutboxAutoConfiguration {
   @ConditionalOnMissingBean
   public IntegrationEvents persimmonOutboxWriter(
       OutboxStore store,
-      ObjectProvider<ObjectMapper> json,
+      ObjectProvider<JsonMapper> json,
       IdGenerator ids,
       Clock persimmonOutboxClock,
       OutboxProperties properties,
       ObjectProvider<TraceContextCarrier> traces) {
     return new OutboxWriter(
-        store, json.getIfAvailable(ObjectMapper::new), ids, persimmonOutboxClock, properties,
+        store, json.getIfAvailable(JsonMapper::new), ids, persimmonOutboxClock, properties,
         traces.getIfAvailable(() -> TraceContextCarrier.NOOP));
   }
 
@@ -123,12 +123,12 @@ public class OutboxAutoConfiguration {
   @ConditionalOnMissingBean
   public CommandScheduler persimmonCommandScheduler(
       OutboxStore store,
-      ObjectProvider<ObjectMapper> json,
+      ObjectProvider<JsonMapper> json,
       IdGenerator ids,
       Clock persimmonOutboxClock,
       ObjectProvider<TraceContextCarrier> traces) {
     return new ScheduledCommandWriter(
-        store, json.getIfAvailable(ObjectMapper::new), ids, persimmonOutboxClock,
+        store, json.getIfAvailable(JsonMapper::new), ids, persimmonOutboxClock,
         traces.getIfAvailable(() -> TraceContextCarrier.NOOP));
   }
 
@@ -186,7 +186,7 @@ public class OutboxAutoConfiguration {
   @ConditionalOnMissingBean
   public InProcessOutboxDispatcher persimmonInProcessOutboxDispatcher(
       ApplicationContext application,
-      ObjectProvider<ObjectMapper> json,
+      ObjectProvider<JsonMapper> json,
       IntegrationEventCatalog catalog,
       OutboxStore store,
       PlatformTransactionManager transactionManager,
@@ -199,7 +199,7 @@ public class OutboxAutoConfiguration {
       org.springframework.core.env.Environment env) {
     return new InProcessOutboxDispatcher(
         application,
-        json.getIfAvailable(ObjectMapper::new),
+        json.getIfAvailable(JsonMapper::new),
         catalog,
         store,
         new TransactionTemplate(transactionManager),

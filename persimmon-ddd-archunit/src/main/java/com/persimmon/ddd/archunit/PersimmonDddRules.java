@@ -65,7 +65,7 @@ public final class PersimmonDddRules {
   };
   private static final String[] FRAMEWORKS = {
     "org.springframework..", "jakarta.persistence..", "org.hibernate..", "org.apache.ibatis..",
-    "com.baomidou..", "com.fasterxml.jackson..", "io.swagger..", "org.springdoc.."
+    "com.baomidou..", "com.fasterxml.jackson..", "tools.jackson..", "io.swagger..", "org.springdoc.."
   };
   private static final String EVENT_LISTENER = "org.springframework.context.event.EventListener";
   private static final String CONTROLLER = "org.springframework.stereotype.Controller";

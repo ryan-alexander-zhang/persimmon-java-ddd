@@ -16,9 +16,6 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration;
-import org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration;
-import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
@@ -32,10 +29,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * transaction; the aggregate repository then refuses to save.
  */
 @AutoConfiguration(
-    after = {
-      DataSourceTransactionManagerAutoConfiguration.class,
-      TransactionAutoConfiguration.class,
-      ValidationAutoConfiguration.class
+    afterName = {
+      "org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration",
+      "org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration",
+      "org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration"
     })
 @EnableConfigurationProperties(CommandProperties.class)
 public class PersimmonDddAutoConfiguration {

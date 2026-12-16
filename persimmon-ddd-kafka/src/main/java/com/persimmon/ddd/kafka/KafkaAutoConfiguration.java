@@ -1,6 +1,6 @@
 package com.persimmon.ddd.kafka;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import com.persimmon.ddd.outbox.InProcessOutboxDispatcher;
 import com.persimmon.ddd.outbox.OutboxDispatcher;
 import com.persimmon.ddd.outbox.PermanentDispatchException;
@@ -29,7 +29,7 @@ import org.springframework.kafka.support.ExponentialBackOffWithMaxRetries;
  */
 @AutoConfiguration(
     afterName = {
-      "org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration",
+      "org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration",
       "com.persimmon.ddd.outbox.OutboxAutoConfiguration"
     })
 @ConditionalOnClass(KafkaTemplate.class)
@@ -68,7 +68,7 @@ public class KafkaAutoConfiguration {
     DefaultErrorHandler handler =
         new DefaultErrorHandler(
             new DeadLetterPublishingRecoverer(kafka, (record, e) -> new TopicPartition(record.topic() + ".DLT", -1)), backOff);
-    handler.addNotRetryableExceptions(PermanentDispatchException.class, JsonProcessingException.class);
+    handler.addNotRetryableExceptions(PermanentDispatchException.class, JacksonException.class);
     return handler;
   }
 }

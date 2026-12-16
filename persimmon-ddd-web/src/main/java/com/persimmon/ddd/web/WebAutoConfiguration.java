@@ -1,6 +1,5 @@
 package com.persimmon.ddd.web;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.persimmon.ddd.application.ContextNames;
 import jakarta.validation.ConstraintViolationException;
 import java.time.Duration;
@@ -14,7 +13,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication.Type;
-import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
+import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer;
+import tools.jackson.databind.DeserializationFeature;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -77,8 +77,8 @@ public class WebAutoConfiguration {
   /** A fraction sent for an integer (an amount in cents) is a 400, never silently truncated. */
   @Bean
   @ConditionalOnMissingBean(name = "persimmonJacksonCustomizer")
-  public Jackson2ObjectMapperBuilderCustomizer persimmonJacksonCustomizer() {
-    return builder -> builder.featuresToDisable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+  public JsonMapperBuilderCustomizer persimmonJacksonCustomizer() {
+    return builder -> builder.disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
   }
 
   @Bean

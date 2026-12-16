@@ -1,6 +1,7 @@
 package com.persimmon.ddd.callingservices;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.exc.JacksonIOException;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.web.HandlerContexts;
 import com.persimmon.ddd.web.ProblemCustomizer;
@@ -50,7 +51,7 @@ public class CallingServicesFilter extends OncePerRequestFilter {
 
   private final HandlerContexts handlers;
   private final Problems problems;
-  private final ObjectMapper json;
+  private final JsonMapper json;
   private final List<ProblemCustomizer> customizers;
   private final List<Registered> services = new ArrayList<>();
   private final Set<String> unguarded;
@@ -58,7 +59,7 @@ public class CallingServicesFilter extends OncePerRequestFilter {
   private final List<String> actingHeaders;
 
   public CallingServicesFilter(CallingServicesProperties properties, HandlerContexts handlers, Problems problems,
-      ObjectMapper json, List<ProblemCustomizer> customizers) {
+      JsonMapper json, List<ProblemCustomizer> customizers) {
     this.handlers = handlers;
     this.problems = problems;
     this.json = json;
@@ -157,7 +158,12 @@ public class CallingServicesFilter extends OncePerRequestFilter {
     headers.forEach((name, values) -> values.forEach(value -> response.addHeader(name, value)));
     response.setStatus(body.getStatus());
     response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-    json.writeValue(response.getOutputStream(), body);
+    try {
+      json.writeValue(response.getOutputStream(), body);
+    } catch (JacksonIOException wrapped) {
+      // Jackson 3 wraps the stream's IOException; the container gets it as it was thrown.
+      throw wrapped.getCause() instanceof IOException io ? io : new IOException(wrapped);
+    }
   }
 
   private static byte[] sha256(String credential) {

@@ -7,7 +7,7 @@
   <parent>
     <groupId>com.persimmon.ddd</groupId>
     <artifactId>persimmon-ddd-parent</artifactId>
-    <version>0.1.5-SNAPSHOT</version>
+    <version>0.2.0-SNAPSHOT</version>
   </parent>
 
   <!-- Kafka as the transport of routed integration events: the outbox relay produces, the bridge consumes into the same listeners. -->
@@ -22,8 +22,9 @@
       <version>${project.version}</version>
     </dependency>
     <dependency>
-      <groupId>org.springframework.kafka</groupId>
-      <artifactId>spring-kafka</artifactId>
+      <groupId>org.springframework.boot</groupId>
+      <!-- Boot 4's Kafka auto-configuration (the listener container factory the bridge uses) is its own module. -->
+      <artifactId>spring-boot-starter-kafka</artifactId>
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>

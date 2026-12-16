@@ -3,8 +3,8 @@ package com.persimmon.ddd.callingservices;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.web.HandlerContexts;
 import com.persimmon.ddd.web.Problems;
 import java.io.IOException;
@@ -44,7 +44,7 @@ import org.springframework.web.bind.annotation.RestController;
       "management.endpoint.health.probes.enabled=true"
     })
 class CallingServicesTest {
-  static final ObjectMapper JSON = new ObjectMapper();
+  static final JsonMapper JSON = new JsonMapper();
   static final HttpClient HTTP = HttpClient.newHttpClient();
 
   @LocalServerPort int port;

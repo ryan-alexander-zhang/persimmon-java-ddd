@@ -5,11 +5,11 @@
     "Retry-After" : "3"
   },
   "body" : {
-    "type" : "/problems/service-unavailable",
-    "title" : "Service unavailable",
-    "status" : 503,
     "detail" : "A dependency this service needs is unavailable; retry later.",
     "instance" : "/payment/store-down",
+    "status" : 503,
+    "title" : "Service unavailable",
+    "type" : "/problems/service-unavailable",
     "code" : "payment.store-unavailable",
     "requestId" : "req-1"
   }

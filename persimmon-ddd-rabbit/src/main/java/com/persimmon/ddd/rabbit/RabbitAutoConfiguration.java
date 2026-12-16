@@ -1,6 +1,6 @@
 package com.persimmon.ddd.rabbit;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 import com.persimmon.ddd.outbox.InProcessOutboxDispatcher;
 import com.persimmon.ddd.outbox.OutboxDispatcher;
 import com.persimmon.ddd.outbox.OutboxProperties;
@@ -9,7 +9,6 @@ import com.persimmon.ddd.outbox.TraceContextCarrier;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
@@ -25,7 +24,7 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.retry.RejectAndDontRequeueRecoverer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.amqp.SimpleRabbitListenerContainerFactoryConfigurer;
+import org.springframework.boot.rabbitmq.autoconfigure.SimpleRabbitListenerContainerFactoryConfigurer;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -34,8 +33,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
-import org.springframework.retry.backoff.ExponentialBackOffPolicy;
-import org.springframework.retry.policy.SimpleRetryPolicy;
+import org.springframework.core.retry.RetryPolicy;
 
 /**
  * With a {@link RabbitTemplate} present, routed outbox rows go to RabbitMQ; with {@code
@@ -45,7 +43,7 @@ import org.springframework.retry.policy.SimpleRetryPolicy;
  */
 @AutoConfiguration(
     afterName = {
-      "org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration",
+      "org.springframework.boot.rabbitmq.autoconfigure.RabbitAutoConfiguration",
       "com.persimmon.ddd.outbox.OutboxAutoConfiguration"
     })
 @ConditionalOnClass(RabbitTemplate.class)
@@ -79,26 +77,32 @@ public class RabbitAutoConfiguration {
   public SimpleRabbitListenerContainerFactory persimmonRabbitListenerContainerFactory(
       SimpleRabbitListenerContainerFactoryConfigurer configurer, ConnectionFactory connections, RabbitProperties properties) {
     RabbitProperties.Retry retry = properties.consumer().retry();
-    ExponentialBackOffPolicy backOff = new ExponentialBackOffPolicy();
-    backOff.setInitialInterval(retry.initialInterval().toMillis());
-    backOff.setMultiplier(retry.multiplier());
-    backOff.setMaxInterval(retry.maxInterval().toMillis());
-    SimpleRetryPolicy policy =
-        new SimpleRetryPolicy(
-            Math.max(1, retry.maxAttempts()),
-            Map.of(PermanentDispatchException.class, false, JsonProcessingException.class, false),
-            true,
-            true);
+    RetryPolicy policy = RetryPolicy.builder()
+        .maxRetries(Math.max(1, retry.maxAttempts()) - 1)
+        .delay(retry.initialInterval())
+        .multiplier(retry.multiplier())
+        .maxDelay(retry.maxInterval())
+        .predicate(failure -> !permanent(failure))
+        .build();
     SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
     configurer.configure(factory, connections);
     factory.setDefaultRequeueRejected(false);
     factory.setAdviceChain(
         RetryInterceptorBuilder.stateless()
             .retryPolicy(policy)
-            .backOffPolicy(backOff)
             .recoverer(new RejectAndDontRequeueRecoverer())
             .build());
     return factory;
+  }
+
+  /** A failure anywhere in whose cause chain is permanent: a retry would fail the same way. */
+  static boolean permanent(Throwable failure) {
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      if (cause instanceof PermanentDispatchException || cause instanceof JacksonException) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** One durable topic exchange per routed destination and bound exchange; with the consumer on, its queue, bindings and dead-letter queue too. */

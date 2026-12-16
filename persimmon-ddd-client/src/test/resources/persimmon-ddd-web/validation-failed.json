@@ -4,11 +4,11 @@
     "Content-Type" : "application/problem+json"
   },
   "body" : {
-    "type" : "about:blank",
-    "title" : "Bad Request",
-    "status" : 400,
     "detail" : "Validation failed",
     "instance" : "/r/validated",
+    "status" : 400,
+    "title" : "Bad Request",
+    "type" : "about:blank",
     "errors" : [ {
       "field" : "name",
       "code" : "NotBlank",

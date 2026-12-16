@@ -1,7 +1,7 @@
 package com.persimmon.ddd.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.application.Command;
 import com.persimmon.ddd.application.CommandContext;
 import com.persimmon.ddd.application.CommandScheduler;
@@ -21,13 +21,13 @@ public class ScheduledCommandWriter implements CommandScheduler {
   public static final String SOURCE = "persimmon.command";
 
   private final OutboxStore store;
-  private final ObjectMapper json;
+  private final JsonMapper json;
   private final IdGenerator ids;
   private final Clock clock;
   private final TraceContextCarrier traces;
 
   public ScheduledCommandWriter(
-      OutboxStore store, ObjectMapper json, IdGenerator ids, Clock clock, TraceContextCarrier traces) {
+      OutboxStore store, JsonMapper json, IdGenerator ids, Clock clock, TraceContextCarrier traces) {
     this.store = store;
     this.json = json;
     this.ids = ids;
@@ -45,7 +45,7 @@ public class ScheduledCommandWriter implements CommandScheduler {
     String payload;
     try {
       payload = json.writeValueAsString(command);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException("cannot serialise " + type, e);
     }
     TraceContextCarrier.Captured trace = traces.capture();

@@ -7,7 +7,7 @@
   <parent>
     <groupId>com.persimmon.ddd</groupId>
     <artifactId>persimmon-ddd-parent</artifactId>
-    <version>0.1.5-SNAPSHOT</version>
+    <version>0.2.0-SNAPSHOT</version>
   </parent>
 
   <!-- Applies every persimmon module's tables through Flyway, after the application's own migrations. -->
@@ -16,9 +16,10 @@
   <description>Runs the persimmon/db/migration/&lt;component&gt;/&lt;vendor&gt; migrations of every module on the classpath, each in its own history table.</description>
 
   <dependencies>
+    <!-- Boot 4's Flyway auto-configuration lives in spring-boot-flyway; flyway-core alone runs no migrations. -->
     <dependency>
-      <groupId>org.flywaydb</groupId>
-      <artifactId>flyway-core</artifactId>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-flyway</artifactId>
     </dependency>
     <dependency>
       <groupId>org.springframework</groupId>
@@ -61,17 +62,17 @@
     </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
-      <artifactId>junit-jupiter</artifactId>
+      <artifactId>testcontainers-junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
-      <artifactId>postgresql</artifactId>
+      <artifactId>testcontainers-postgresql</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
       <groupId>org.testcontainers</groupId>
-      <artifactId>mysql</artifactId>
+      <artifactId>testcontainers-mysql</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>

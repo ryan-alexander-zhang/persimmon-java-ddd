@@ -1,7 +1,7 @@
 package com.persimmon.ddd.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.application.CommandContext;
 import com.persimmon.ddd.application.IntegrationEvent;
 import com.persimmon.ddd.application.IntegrationEvents;
@@ -13,14 +13,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /** Writes the event as an outbox row inside the command's transaction; the source is the event's context, the destination comes from the routes. */
 public class OutboxWriter implements IntegrationEvents {
   private final OutboxStore store;
-  private final ObjectMapper json;
+  private final JsonMapper json;
   private final IdGenerator ids;
   private final Clock clock;
   private final OutboxProperties properties;
   private final TraceContextCarrier traces;
 
   public OutboxWriter(
-      OutboxStore store, ObjectMapper json, IdGenerator ids, Clock clock, OutboxProperties properties, TraceContextCarrier traces) {
+      OutboxStore store, JsonMapper json, IdGenerator ids, Clock clock, OutboxProperties properties, TraceContextCarrier traces) {
     this.store = store;
     this.json = json;
     this.ids = ids;
@@ -40,7 +40,7 @@ public class OutboxWriter implements IntegrationEvents {
     String payload;
     try {
       payload = json.writeValueAsString(event);
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new IllegalStateException("cannot serialise " + event.getClass().getName(), e);
     }
     TraceContextCarrier.Captured trace = traces.capture();

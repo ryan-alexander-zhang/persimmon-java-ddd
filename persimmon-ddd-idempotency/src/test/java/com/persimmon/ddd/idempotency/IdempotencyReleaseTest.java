@@ -10,7 +10,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Key;
 import com.persimmon.ddd.web.UnavailableDependencies;
 import jakarta.servlet.FilterChain;
@@ -33,7 +33,7 @@ import org.springframework.util.unit.DataSize;
 @SpringBootTest(classes = IdempotencyTest.App.class,
     properties = "spring.datasource.url=jdbc:h2:mem:idem-release;DB_CLOSE_DELAY=-1")
 class IdempotencyReleaseTest {
-  @Autowired ObjectMapper json;
+  @Autowired JsonMapper json;
   @Autowired IdempotencyMapper mapper;
   @Autowired JdbcTemplate jdbc;
   private MybatisIdempotencyStore store;

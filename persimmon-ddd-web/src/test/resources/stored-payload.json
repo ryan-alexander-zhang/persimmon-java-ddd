@@ -1,0 +1,23 @@
+{
+  "id" : "0192a3b4-c5d6-7e8f-9012-3456789abcde",
+  "sequence" : 9007199254740993,
+  "kind" : "DEBIT",
+  "at" : "2026-12-16T08:30:15.123456Z",
+  "offsetAt" : "2026-12-16T16:30:15+08:00",
+  "day" : "2026-02-28",
+  "window" : "PT1H30M",
+  "amount" : 1234.50,
+  "note" : "naïve \"quoted\" <tag>",
+  "absent" : null,
+  "boxed" : null,
+  "flag" : true,
+  "lines" : [ {
+    "sku" : "sku-1",
+    "qty" : 2,
+    "price" : 0.10
+  } ],
+  "headers" : {
+    "Content-Type" : [ "application/json" ],
+    "X-Multi" : [ "a", "b" ]
+  }
+}

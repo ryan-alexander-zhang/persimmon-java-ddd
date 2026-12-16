@@ -7,7 +7,7 @@
   <parent>
     <groupId>com.persimmon.ddd</groupId>
     <artifactId>persimmon-ddd-parent</artifactId>
-    <version>0.1.5-SNAPSHOT</version>
+    <version>0.2.0-SNAPSHOT</version>
   </parent>
 
   <!-- Spring MVC edge: RFC 9457 problem details for every DomainException, a request id, Cursor JSON. -->
@@ -35,8 +35,13 @@
       <optional>true</optional>
     </dependency>
     <dependency>
-      <groupId>com.fasterxml.jackson.core</groupId>
+      <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <!-- JsonMapperBuilderCustomizer, keeping ACCEPT_FLOAT_AS_INT off on the mapper Boot builds. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-jackson</artifactId>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
@@ -60,7 +65,7 @@
 
     <dependency>
       <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-web</artifactId>
+      <artifactId>spring-boot-starter-webmvc</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
@@ -73,11 +78,9 @@
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
-    <!-- Called against this module in process on Spring 6, to keep the client core on API Spring 6 and 7 share. -->
     <dependency>
-      <groupId>com.persimmon.ddd</groupId>
-      <artifactId>persimmon-ddd-client</artifactId>
-      <version>${project.version}</version>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-webmvc-test</artifactId>
       <scope>test</scope>
     </dependency>
   </dependencies>

@@ -2,8 +2,8 @@ package com.persimmon.ddd.idempotency;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,10 +20,10 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
   private static final TypeReference<Map<String, String>> HEADERS = new TypeReference<>() {};
 
   private final IdempotencyMapper mapper;
-  private final ObjectMapper json;
+  private final JsonMapper json;
   private final Clock clock;
 
-  public MybatisIdempotencyStore(IdempotencyMapper mapper, ObjectMapper json, Clock clock) {
+  public MybatisIdempotencyStore(IdempotencyMapper mapper, JsonMapper json, Clock clock) {
     this.mapper = mapper;
     this.json = json;
     this.clock = clock;
@@ -82,7 +82,7 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
         log.warn("event=idempotency_record action=complete outcome=not_owned affected_rows={}", updated);
         throw new IllegalStateException("idempotency claim no longer owned; response was not saved");
       }
-    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+    } catch (tools.jackson.core.JacksonException e) {
       throw new IllegalStateException(e);
     }
   }
@@ -116,7 +116,7 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
   private Map<String, String> readHeaders(String stored) {
     try {
       return stored == null ? Map.of() : json.readValue(stored, HEADERS);
-    } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+    } catch (tools.jackson.core.JacksonException e) {
       throw new IllegalStateException(e);
     }
   }

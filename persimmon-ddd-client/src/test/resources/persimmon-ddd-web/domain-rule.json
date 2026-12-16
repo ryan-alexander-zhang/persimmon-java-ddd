@@ -4,11 +4,11 @@
     "Content-Type" : "application/problem+json"
   },
   "body" : {
-    "type" : "/problems/domain-rule-violation",
-    "title" : "Domain rule violated",
-    "status" : 422,
     "detail" : "the order breaks a rule",
     "instance" : "/r/rule",
+    "status" : 422,
+    "title" : "Domain rule violated",
+    "type" : "/problems/domain-rule-violation",
     "code" : "ordering.order-rejected",
     "field" : "country",
     "rules" : [ "BR-36", "BR-39" ],

@@ -13,7 +13,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Claim;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Key;
 import com.persimmon.ddd.idempotency.IdempotencyStore.StoredResponse;
@@ -47,7 +47,7 @@ class IdempotencyConcurrencyTest {
   private static final Key KEY = new Key("__root__", "", "same-key");
   private static final Duration LEASE = Duration.ofSeconds(150);
   private static final Duration TTL = Duration.ofHours(24);
-  @Autowired ObjectMapper json;
+  @Autowired JsonMapper json;
   @Autowired IdempotencyMapper mapper;
   @Autowired JdbcTemplate jdbc;
   private TestClock clock;

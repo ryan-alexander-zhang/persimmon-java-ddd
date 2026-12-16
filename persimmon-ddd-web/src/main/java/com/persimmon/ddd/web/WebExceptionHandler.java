@@ -1,7 +1,5 @@
 package com.persimmon.ddd.web;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
-import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.core.ErrorCategory;
 import com.persimmon.ddd.core.ErrorCode;
@@ -24,6 +22,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.exc.MismatchedInputException;
 
 /**
  * Every failure leaves as a problem detail. Spring MVC's own exceptions keep their standard
@@ -141,7 +142,7 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
   @Override
   protected ResponseEntity<Object> handleHttpMessageNotReadable(
       HttpMessageNotReadableException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
-    if (ex.getCause() instanceof JsonMappingException mapping && !mapping.getPath().isEmpty()) {
+    if (ex.getCause() instanceof DatabindException mapping && !mapping.getPath().isEmpty()) {
       FieldError error = mapping instanceof MismatchedInputException
           ? new FieldError(path(mapping), "typeMismatch", "has the wrong type or format")
           : new FieldError(path(mapping), "invalid", "is invalid");
@@ -165,14 +166,14 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
     return validationFailed(List.of(new FieldError(ex.getParameterName(), "required", "is required")), headers, request);
   }
 
-  private static String path(JsonMappingException ex) {
+  private static String path(DatabindException ex) {
     StringBuilder path = new StringBuilder();
-    for (JsonMappingException.Reference reference : ex.getPath()) {
-      if (reference.getFieldName() != null) {
+    for (JacksonException.Reference reference : ex.getPath()) {
+      if (reference.getPropertyName() != null) {
         if (!path.isEmpty()) {
           path.append('.');
         }
-        path.append(reference.getFieldName());
+        path.append(reference.getPropertyName());
       } else if (reference.getIndex() >= 0) {
         path.append('[').append(reference.getIndex()).append(']');
       }

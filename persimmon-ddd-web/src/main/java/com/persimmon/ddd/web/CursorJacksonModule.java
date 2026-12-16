@@ -1,14 +1,13 @@
 package com.persimmon.ddd.web;
 
-import com.fasterxml.jackson.core.JsonGenerator;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationContext;
-import com.fasterxml.jackson.databind.JsonDeserializer;
-import com.fasterxml.jackson.databind.JsonSerializer;
-import com.fasterxml.jackson.databind.SerializerProvider;
-import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.persimmon.ddd.application.Cursor;
-import java.io.IOException;
+import tools.jackson.core.JsonGenerator;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.SerializationContext;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.ValueSerializer;
+import tools.jackson.databind.module.SimpleModule;
 
 /** A {@link Cursor} is a plain JSON string on the wire, not an object with a {@code value}. */
 public class CursorJacksonModule extends SimpleModule {
@@ -16,19 +15,17 @@ public class CursorJacksonModule extends SimpleModule {
     super("persimmon-ddd-cursor");
     addSerializer(
         Cursor.class,
-        new JsonSerializer<>() {
+        new ValueSerializer<>() {
           @Override
-          public void serialize(Cursor value, JsonGenerator gen, SerializerProvider provider)
-              throws IOException {
+          public void serialize(Cursor value, JsonGenerator gen, SerializationContext context) {
             gen.writeString(value.value());
           }
         });
     addDeserializer(
         Cursor.class,
-        new JsonDeserializer<>() {
+        new ValueDeserializer<>() {
           @Override
-          public Cursor deserialize(JsonParser parser, DeserializationContext context)
-              throws IOException {
+          public Cursor deserialize(JsonParser parser, DeserializationContext context) {
             String value = parser.getValueAsString();
             return value == null || value.isBlank() ? null : new Cursor(value);
           }

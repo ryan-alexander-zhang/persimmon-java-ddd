@@ -1,7 +1,7 @@
 package com.persimmon.ddd.outbox;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.application.Command;
 import com.persimmon.ddd.application.CommandBus;
 import com.persimmon.ddd.application.CommandContext;
@@ -55,7 +55,7 @@ import org.springframework.util.ClassUtils;
 public class InProcessOutboxDispatcher implements OutboxDispatcher {
   private static final Logger log = LoggerFactory.getLogger(InProcessOutboxDispatcher.class);
   private final ApplicationContext application;
-  private final ObjectMapper json;
+  private final JsonMapper json;
   private final IntegrationEventCatalog catalog;
   private final OutboxStore store;
   private final TransactionOperations transactions;
@@ -72,7 +72,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
 
   public InProcessOutboxDispatcher(
       ApplicationContext application,
-      ObjectMapper json,
+      JsonMapper json,
       IntegrationEventCatalog catalog,
       OutboxStore store,
       TransactionOperations transactions,
@@ -91,7 +91,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
    */
   public InProcessOutboxDispatcher(
       ApplicationContext application,
-      ObjectMapper json,
+      JsonMapper json,
       IntegrationEventCatalog catalog,
       OutboxStore store,
       TransactionOperations transactions,
@@ -136,7 +136,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
       Command<?> command;
       try {
         command = json.readValue(message.payload(), type);
-      } catch (JsonProcessingException e) {
+      } catch (JacksonException e) {
         throw new PermanentDispatchException("unreadable payload of " + message.eventId() + ": " + e);
       }
       CommandContext cause = new CommandContext(message.eventId(), message.correlationId(), message.causationId());
@@ -158,7 +158,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
     IntegrationEvent payload;
     try {
       payload = upcasters.apply(json.readValue(message.payload(), type));
-    } catch (JsonProcessingException e) {
+    } catch (JacksonException e) {
       throw new PermanentDispatchException("unreadable payload of " + message.eventId() + ": " + e);
     }
     Class<? extends IntegrationEvent> delivered = payload.getClass();

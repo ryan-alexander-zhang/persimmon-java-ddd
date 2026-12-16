@@ -1,6 +1,6 @@
 package com.persimmon.ddd.callingservices;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.web.HandlerContexts;
 import com.persimmon.ddd.web.ProblemCustomizer;
 import com.persimmon.ddd.web.Problems;
@@ -26,9 +26,9 @@ public class CallingServicesAutoConfiguration {
   @ConditionalOnMissingBean(name = "persimmonCallingServicesFilter")
   public FilterRegistrationBean<CallingServicesFilter> persimmonCallingServicesFilter(
       CallingServicesProperties properties, HandlerContexts handlers, Problems problems,
-      ObjectProvider<ObjectMapper> json, ObjectProvider<ProblemCustomizer> customizers) {
+      ObjectProvider<JsonMapper> json, ObjectProvider<ProblemCustomizer> customizers) {
     var registration = new FilterRegistrationBean<>(new CallingServicesFilter(properties, handlers, problems,
-        json.getIfAvailable(ObjectMapper::new), customizers.orderedStream().toList()));
+        json.getIfAvailable(JsonMapper::new), customizers.orderedStream().toList()));
     registration.setOrder(properties.filterOrder());
     return registration;
   }

@@ -4,10 +4,10 @@
     "Content-Type" : "application/problem+json"
   },
   "body" : {
-    "type" : "about:blank",
-    "title" : "Internal Server Error",
-    "status" : 500,
     "instance" : "/r/bug",
+    "status" : 500,
+    "title" : "Internal Server Error",
+    "type" : "about:blank",
     "requestId" : "req-1"
   }
 }
