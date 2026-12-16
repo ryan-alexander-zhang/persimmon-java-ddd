@@ -1,6 +1,7 @@
 package com.persimmon.ddd.callingservices.notification;
 
 import com.persimmon.ddd.callingservices.CallingService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -13,6 +14,11 @@ public class NotificationController {
   @GetMapping("/creators/c-1/teapot")
   public void teapot(HttpServletResponse response) throws IOException {
     response.sendError(418);
+  }
+
+  @GetMapping("/creators/c-1/sender")
+  public String sender(HttpServletRequest request) {
+    return CallingService.of(request).name();
   }
 
   @GetMapping("/creators/c-1/notices")

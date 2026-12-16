@@ -124,6 +124,14 @@ class CallingServicesTest {
   }
 
   @Test
+  void codeWithTheRequestReadsTheBoundService() throws Exception {
+    assertThat(get("/creators/c-1/sender", "Authorization", "Bearer sender-secret").body()).isEqualTo("sender");
+    var unbound = get("/gateway/caller-from-request", "Authorization", "Bearer sender-secret");
+    assertThat(unbound.statusCode()).isEqualTo(401);
+    assertThat(code(unbound)).isEqualTo("calling-service.unauthenticated");
+  }
+
+  @Test
   void anUnguardedContextTakesAnyCallButBindsNoService() throws Exception {
     assertThat(get("/gateway/proxies").statusCode()).isEqualTo(200);
     var caller = get("/gateway/caller", "Authorization", "Bearer legacy-secret");

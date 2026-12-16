@@ -125,7 +125,7 @@ public class CallingServicesFilter extends OncePerRequestFilter {
       String value = request.getHeader(header);
       if (value != null && !value.isBlank()) acting.put(header, value);
     }
-    request.setAttribute(CallingServiceArgumentResolver.ATTRIBUTE, new CallingService(service.name(), acting));
+    request.setAttribute(CallingService.ATTRIBUTE, new CallingService(service.name(), acting));
     chain.doFilter(request, response);
   }
 
