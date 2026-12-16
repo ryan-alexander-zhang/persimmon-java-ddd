@@ -1,0 +1,14 @@
+{
+  "status" : 404,
+  "headers" : {
+    "Content-Type" : "application/problem+json"
+  },
+  "body" : {
+    "type" : "/problems/resource-not-found",
+    "title" : "Resource not found",
+    "status" : 404,
+    "detail" : "no such order",
+    "instance" : "/r/not-found",
+    "requestId" : "req-1"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "status" : 400,
+  "headers" : {
+    "Content-Type" : "application/problem+json"
+  },
+  "body" : {
+    "type" : "about:blank",
+    "title" : "Bad Request",
+    "status" : 400,
+    "detail" : "Validation failed",
+    "instance" : "/r/validated",
+    "errors" : [ {
+      "field" : "name",
+      "code" : "NotBlank",
+      "message" : "must not be blank"
+    } ],
+    "requestId" : "req-1",
+    "code" : "validation.failed"
+  }
+}

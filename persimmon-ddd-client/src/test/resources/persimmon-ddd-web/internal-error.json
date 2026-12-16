@@ -1,0 +1,13 @@
+{
+  "status" : 500,
+  "headers" : {
+    "Content-Type" : "application/problem+json"
+  },
+  "body" : {
+    "type" : "about:blank",
+    "title" : "Internal Server Error",
+    "status" : 500,
+    "instance" : "/r/bug",
+    "requestId" : "req-1"
+  }
+}

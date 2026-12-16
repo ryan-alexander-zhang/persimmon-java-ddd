@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!--
+    The core of a context's client library: what every client of a persimmon-ddd-web service repeats (an address and
+    a credential bound under the client's own prefix, a RestClient from the calling service's builder, the bearer
+    credential and acting headers, problem details read into exceptions). No parent: its published POM names nothing
+    of this repository's Spring Boot 3.5 / Java 21 reactor. It compiles for Java 17 against the Spring Boot 4.0.1 BOM;
+    every Spring dependency is provided, so the calling service's versions win, and the enforcer rule fails the build
+    on any dependency that would reach a calling service.
+    It runs on Spring Framework 6.1+ as well as 7 (a persimmon-ddd application on Spring Boot 3.5 tests its own
+    clients in process), so it uses only API both lines have; persimmon-ddd-web's ContextClientOnSpring6Test guards it.
+  -->
+  <groupId>com.persimmon.ddd</groupId>
+  <artifactId>persimmon-ddd-client</artifactId>
+  <version>0.1.5-SNAPSHOT</version>
+  <name>persimmon-ddd-client</name>
+  <description>Client core for Spring Boot 4 services calling a persimmon-ddd-web service</description>
+  <url>https://github.com/ryan-alexander-zhang/persimmon-java-ddd</url>
+
+  <licenses>
+    <license>
+      <name>Apache-2.0</name>
+      <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+    </license>
+  </licenses>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <maven.compiler.parameters>true</maven.compiler.parameters>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <spring-boot.version>4.0.1</spring-boot.version>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-dependencies</artifactId>
+        <version>${spring-boot.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-web</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <!-- Binder, for the address and credential under a client's prefix. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- The JSON of a Boot 4 calling service, which reads the answers and the problem documents. -->
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.14.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.3</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-enforcer-plugin</artifactId>
+        <version>3.5.0</version>
+        <executions>
+          <execution>
+            <id>no-dependency-reaches-a-calling-service</id>
+            <goals><goal>enforce</goal></goals>
+            <configuration>
+              <rules>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>com.persimmon.ddd:*</exclude>
+                    <exclude>*:*:*:*:compile</exclude>
+                    <exclude>*:*:*:*:runtime</exclude>
+                  </excludes>
+                  <message>persimmon-ddd-client ships nothing to a calling service: every dependency is provided or test.</message>
+                </bannedDependencies>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <distributionManagement>
+    <repository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/ryan-alexander-zhang/persimmon-java-ddd</url>
+    </repository>
+    <snapshotRepository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/ryan-alexander-zhang/persimmon-java-ddd</url>
+    </snapshotRepository>
+  </distributionManagement>
+</project>

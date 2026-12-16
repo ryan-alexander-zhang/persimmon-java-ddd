@@ -1,0 +1,15 @@
+{
+  "status" : 503,
+  "headers" : {
+    "Content-Type" : "application/problem+json",
+    "Retry-After" : "3"
+  },
+  "body" : {
+    "type" : "/problems/service-unavailable",
+    "title" : "Service unavailable",
+    "status" : 503,
+    "detail" : "A dependency this service needs is unavailable; retry later.",
+    "instance" : "/r/store-down",
+    "requestId" : "req-1"
+  }
+}

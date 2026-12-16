@@ -1,0 +1,17 @@
+{
+  "status" : 422,
+  "headers" : {
+    "Content-Type" : "application/problem+json"
+  },
+  "body" : {
+    "type" : "/problems/domain-rule-violation",
+    "title" : "Domain rule violated",
+    "status" : 422,
+    "detail" : "the order breaks a rule",
+    "instance" : "/r/rule",
+    "code" : "ordering.order-rejected",
+    "field" : "country",
+    "rules" : [ "BR-36", "BR-39" ],
+    "requestId" : "req-1"
+  }
+}
