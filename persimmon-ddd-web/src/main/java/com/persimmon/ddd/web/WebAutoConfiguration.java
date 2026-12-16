@@ -55,6 +55,12 @@ public class WebAutoConfiguration {
 
   @Bean
   @ConditionalOnMissingBean
+  public HandlerContexts persimmonHandlerContexts(ContextNames contexts, ObjectProvider<HandlerMapping> mappings) {
+    return new HandlerContexts(contexts, () -> mappings.orderedStream().toList());
+  }
+
+  @Bean
+  @ConditionalOnMissingBean
   public UnavailableCodes persimmonUnavailableCodes(
       WebProperties properties, ContextNames contexts, ObjectProvider<HandlerMapping> mappings) {
     WebProperties.Unavailable unavailable = properties.unavailable();
