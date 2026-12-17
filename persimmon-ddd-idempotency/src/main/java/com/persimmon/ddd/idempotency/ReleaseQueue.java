@@ -19,7 +19,8 @@ public class ReleaseQueue {
 
   private final IdempotencyStore store;
   // ponytail: in memory, unbounded; a release still queued when the process dies is lost and its
-  // key stays pending (result-unknown after the lease), as before. A durable queue if that matters.
+  // key stays PENDING until the lease ends: then a repeat frees it and runs, except on a
+  // ResponseRetention path, where it is result-unknown. A durable queue if that matters.
   private final Queue<Release> releases = new ConcurrentLinkedQueue<>();
 
   public ReleaseQueue(IdempotencyStore store) {

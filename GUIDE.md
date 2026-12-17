@@ -266,7 +266,8 @@ The filter mints each claim's token, so a claim that threw (its row may have lan
 and a release that failed are queued and retried every `persimmon.ddd.idempotency.release-delay`
 (1s) until the store answers; the request was never handed on, and a release that matches no
 pending row with that token deletes nothing. The queue is in memory: a release still queued when
-the process stops is lost, and that key stays pending as above. `IdempotencyStore.claim` takes the
+the process stops is lost, and that key stays `PENDING` until its lease ends, then is decided as
+above (freed and run, or result-unknown on a `ResponseRetention` path). `IdempotencyStore.claim` takes the
 token as its fourth argument; a custom store stores it.
 
 Idempotency logs use the existing request-id/trace context:
