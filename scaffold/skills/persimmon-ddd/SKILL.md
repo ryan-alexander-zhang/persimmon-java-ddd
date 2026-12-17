@@ -63,6 +63,16 @@ event if other contexts care (`events.publish(event, context)`), return. Throw
 `EntityNotFoundException(code, message)` for a missing aggregate. The chain around a handler:
 logging, validation, retry of a lost optimistic lock (3 times, fresh transactions), transaction.
 Always pass the `CommandContext` on: `bus.send(child, context)`, `events.publish(event, context)`.
+Under an `Idempotency-Key` the key is taken exactly when the request's outermost command commits;
+never make it a `ManagesOwnTransactions` command (refused under a key).
+
+**Call outside the store.** An HTTP call, a provider, SMTP, another DataSource or a nested
+command's own transaction is not undone by a rollback, and a repeat makes it again. In order of
+preference: pass the callee a key derived from the request's `Idempotency-Key`; or make the call
+after the commit through the outbox (integration event or scheduled command); or, when neither
+fits, call synchronously and throw `OutcomeUnknownException(message, cause)` if the store then
+fails (answered 500 `store.outcome-unknown`, never resent on its own). A callee's timeout or
+missing answer is unknown, never "nothing done". GUIDE: "Effects outside the store".
 
 **Query.** Record implementing `Query<R>`, `QueryHandler<Q, R>` reading through a read-side port
 (`OrderViews`) implemented in `infrastructure` straight over the tables. Never load the aggregate
@@ -104,7 +114,21 @@ layer turns it into a problem detail; never write a `@ExceptionHandler`.
 details, `X-Request-Id`, `Idempotency-Key` and OpenAPI are already wired. An endpoint that a repeat
 must not run twice (one that takes or moves money, or creates what a double click would duplicate)
 gets its path pattern listed under `persimmon.ddd.idempotency.require-key-paths`, so a request
-without a key is refused with 400 `idempotency.key-required` instead of running unprotected.
+without a key is refused with 400 `idempotency.key-required` instead of running unprotected. It
+writes only through one command on the bus: a write through `@Transactional` or a `JdbcTemplate`
+in the controller marks no key. A `ResponseRetention` bean is only for a relay to a provider, and
+names its `paths()`.
+
+**Status codes.** 503 means nothing was done: the web layer answers it only while no outermost
+command of the request has committed. Any 5xx after a commit, and a commit that failed, is 500
+`store.outcome-unknown`. What a caller does with each answer: GUIDE, "What each answer tells a caller".
+
+**Called by other services.** With `persimmon-ddd-calling-services` on the classpath every context
+is guarded: list each service under `persimmon.ddd.calling-services.services.<name>` with its
+`credential` and `contexts`. A controller that needs the caller takes a `CallingService` parameter
+(`name()`, `acting(header)`), or calls `CallingService.of(request)`; who may do what inside a
+context stays the context's own check. Another service calls this one through a client built on
+`persimmon-ddd-client` (GUIDE, "Calling a persimmon-ddd service").
 
 ## Running
 

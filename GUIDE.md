@@ -314,6 +314,117 @@ old code can read it but reinstates the original races and unsafe lease recovery
 traffic stopped until the fixed version is restored. Do not drop the column or erase pending
 rows as part of rollback.
 
+### Effects outside the store
+
+A key settles with what committed, so the filter sees only the database the unit of work commits
+to. Anything else a handler does under a key is outside the store: a call to another service, a
+provider or SMTP, a write through another DataSource, a nested command's own transaction (one that
+opens `REQUIRES_NEW`). A repeat after the command rolled back makes it again. Make each one safe
+where it is made, in this order of preference:
+
+1. **Keyed from the request's key.** Pass the callee an idempotency key derived from the request's
+   (the request key plus the operation, hashed), so a repeat is the same call to it: Billing's call
+   to Payment, Payment's to Stripe.
+2. **After the commit, through the outbox.** Publish an integration event or schedule a command in
+   the command's transaction; the call is made once it committed, at least once, never on a
+   rollback. For a call whose result the answer does not need.
+3. **Neither possible:** call synchronously, and when the store then fails, throw
+   `OutcomeUnknownException(message, cause)`. It is answered 500 `store.outcome-unknown` whatever it
+   wraps, so no client sends the request again on its own. The key is still freed (nothing
+   committed), so a deliberate resend under the same key repeats the call: an exception to
+   remove, not a pattern.
+
+The rest of the rules for a keyed endpoint:
+
+- Write through one command sent on the CommandBus. A write in the controller through
+  `@Transactional` or a `JdbcTemplate` marks no key and counts as no commit: a 2xx keeps the key,
+  any other answer frees it, and a lost connection after it is still answered 503.
+- A `ManagesOwnTransactions` command is refused under a key (500): nothing would mark it.
+- A timeout or a missing answer from a callee is an unknown outcome, not "nothing done": treat it
+  as in 3, never as a 503. A persimmon-ddd callee's 503 does mean nothing was done there.
+- A `ResponseRetention` is for a relay whose effect is outside any transaction. It names its
+  `paths()`; on them the answer decides the key, elsewhere it has no say.
+
+### Calling services (persimmon-ddd-calling-services)
+
+Add the module to a service other services call. It is on once present: no flag turns it off, so
+no setting left out opens a context. Every context is guarded unless listed as unguarded.
+
+```yaml
+persimmon.ddd.calling-services:
+  services:
+    legacy-backend:
+      credential: ${RELAY_CREDENTIAL}   # unset or blank matches no call
+      contexts: ["*"]                   # every guarded context; written out, never the default
+    some-sender:
+      credential: ${SOME_SENDER_CREDENTIAL}
+      contexts: [notification]          # context names as ContextNames gives them (package segments)
+  unguarded-contexts: [platformintegration]
+  exempt-paths: [/provider-notices, /actuator/health/**]   # paths with an authentication of their own
+  acting-headers: [X-Acting-Creator, X-Acting-Ops-User]
+```
+
+One filter, before idempotency, on every call mapped to a handler of a guarded context (actuator's
+included; the context is the handler's, never the path's): the bearer credential is compared with
+every service's in constant time. None matches: 401 `calling-service.unauthenticated` with
+`WWW-Authenticate: Bearer`. The service may not call the handler's context: 403
+`calling-service.not-permitted`. A call no handler maps (Spring's static resource handler
+included) is answered as before; the error dispatch is never filtered. Two services sharing one
+credential stop the start.
+
+A controller takes a `CallingService` parameter, or code that has the request calls
+`CallingService.of(request)`: the service's `name()` and `acting(header)`, empty for an absent or
+blank acting header. With no service bound (an unguarded context, an exempt path) both answer 401.
+What a service may do inside a context stays that context's rule.
+
+### Calling a persimmon-ddd service (persimmon-ddd-client)
+
+`persimmon-ddd-client` is for the calling side, a Spring Boot 4 / Java 17 service; it has no
+parent and ships nothing to the caller (every Spring dependency provided). A context's client is
+the context's own class over one `ContextClient`, with an auto-configuration of a few lines and no
+properties class:
+
+```java
+@AutoConfiguration(afterName = "org.springframework.boot.restclient.autoconfigure.RestClientAutoConfiguration")
+@ConditionalOnProperty("acme.sales-credit.client.base-url")
+public class SalesCreditClientAutoConfiguration {
+  @Bean @ConditionalOnMissingBean
+  SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder) {
+    return new SalesCreditClient(ContextClient.bind(environment, "acme.sales-credit.client", builder,
+        SalesCreditRefusedException::new, SalesCreditUnavailableException::new));
+  }
+}
+```
+
+`bind` reads `<prefix>.base-url` and `<prefix>.credential`; either blank stops the start. The client
+builds on the caller's `RestClient.Builder`, so the trace continues, and sends
+`Authorization: Bearer <credential>` on every call. A call is
+`client.call(operation, method, path, uriVariables...)`, then `acting(header, value)` and
+`query(name, value)` (a null or blank value sends nothing; values are encoded as URI variables),
+`body(...)`, and `answer(Type.class)` or `send()`. A 2xx is the answer. Any other status is read as a
+problem detail into the context's `RefusedException` (non-5xx) or `UnavailableException` (5xx, or no
+answer: status 0), each keeping `status()`, `code()`, `detail()`, `errors()` and every member in
+`problem()`; `UnavailableException.retryAfter()` reads `Retry-After`. Nothing is retried by the
+core. Its reading is tested against problem details recorded from persimmon-ddd-web itself.
+
+### What each answer tells a caller
+
+| Answer | Meaning | What the caller does |
+|---|---|---|
+| 2xx; `Idempotent-Replayed: true` on a repeat | done (once) | use it |
+| 4xx with a code | refused, nothing done | fix the request; a repeat is refused the same way |
+| 401 `calling-service.unauthenticated` / 403 `calling-service.not-permitted` | the credential, or this service in this context | configuration, never retried |
+| 409 `idempotency.in-progress` (`Retry-After`) | the first call under the key still runs | same key, after `Retry-After` |
+| 409 `idempotency.result-unknown` | the first call committed and its answer was not kept (on a relay's path: its outcome is unknown) | read the outcome; never send it again under a new key |
+| 422 `idempotency.key-reused` | another request under this key | a new key for a new request |
+| 503 (any code, `Retry-After`) | nothing was done | same key, after `Retry-After` |
+| 502 / 504 / no answer | unknown | same key; never a new one, which could do it twice |
+| 500 `store.outcome-unknown` | may or may not have been done | read the outcome first; never resent on its own |
+| 500 without a code | a fault before anything committed | report; no automatic retry |
+
+A key lives `persimmon.ddd.idempotency.ttl` (24h); a call still unsettled after that is reconciled
+by reading, not by resending.
+
 ## 7. Between contexts
 
 **Events.** A context publishes a record from its `-api` module:
