@@ -186,9 +186,9 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   dependencies (an upstream API). Every 503 carries `Retry-After`
   (`persimmon.ddd.web.unavailable.retry-after`, 1s). A 503 means nothing was done: it is answered
   only while no outermost command of the request has committed (the first command the request's
-  thread sends while no other runs; `RequestOutcome` records it). After one committed, the same
-  failure is a 500 with its own code; a commit that failed once its handler returned, so it may or
-  may not have landed, is 500 `store.outcome-unknown`. A handler whose store fails after it made an
+  thread sends while no other runs; `RequestOutcome` records it). After one committed, any 5xx is 500
+  `store.outcome-unknown` (a code has one status in every contract), as is a commit that failed once
+  its handler returned, so it may or may not have landed. A handler whose store fails after it made an
   effect outside the store throws `OutcomeUnknownException` (persimmon-ddd-application): it is
   answered 500 `store.outcome-unknown` whatever it wraps, a lost connection never making it a 503. A `ProblemCustomizer`
   bean adds properties or response headers to every problem detail, the ones Spring MVC writes and

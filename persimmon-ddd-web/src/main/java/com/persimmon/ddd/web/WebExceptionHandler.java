@@ -6,7 +6,6 @@ import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.core.ErrorCategory;
 import com.persimmon.ddd.core.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
-import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import org.slf4j.Logger;
@@ -85,24 +84,20 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
 
   /**
    * A 503 says nothing was done, so it is answered only while no outermost command of the request has committed. A
-   * commit that failed after its handler returned may or may not have landed: 500 {@code store.outcome-unknown}. A
-   * failure after a command committed keeps its own code as a 500.
+   * commit that failed after its handler returned may or may not have landed, and a 5xx after a command committed
+   * leaves the caller without its outcome: both are 500 {@code store.outcome-unknown}.
    */
   private ProblemDetail afterCommands(ProblemDetail problem) {
     RequestOutcome outcome = RequestOutcome.current().orElse(null);
     if (outcome == null) {
       return problem;
     }
-    if (outcome.commitFailed()) {
-      log.warn("event=commit_outcome_unknown answered_status={}", problem.getStatus());
+    // A code has one status in every contract, so a 5xx after a commit is not its own code's 500 but the one
+    // outcome-unknown: from the caller's side the outcome is unknown either way.
+    if (outcome.commitFailed() || outcome.committed() && problem.getStatus() >= 500) {
+      log.warn("event=commit_outcome_unknown commit_failed={} answered_status={}", outcome.commitFailed(), problem.getStatus());
       return problems.of(new OutcomeUnknownException(
           "The change may or may not have been made; read its outcome before sending it again.", null));
-    }
-    if (outcome.committed() && problem.getStatus() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
-      ProblemDescriptor unexpected = ProblemDescriptor.of(ErrorCategory.UNEXPECTED);
-      problem.setStatus(unexpected.status());
-      problem.setType(URI.create(unexpected.type()));
-      problem.setTitle(unexpected.title());
     }
     return problem;
   }

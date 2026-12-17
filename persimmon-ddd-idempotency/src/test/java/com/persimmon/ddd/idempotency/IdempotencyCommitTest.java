@@ -38,7 +38,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * ADR-141: a key's outcome commits with the outermost command it keys. The key is TAKEN exactly when the command
  * commits; a key never taken is freed, whatever the answer; a commit that failed after its handler returned leaves
- * the key PENDING, decided by its state once the lease ends; a 503 means nothing committed.
+ * the key PENDING, decided by its state once the lease ends; a 503 means nothing committed, and a 5xx after a commit
+ * is 500 store.outcome-unknown.
  */
 @SpringBootTest(properties = {
     "spring.datasource.url=jdbc:h2:mem:idem-commit;DB_CLOSE_DELAY=-1",
@@ -152,11 +153,11 @@ class IdempotencyCommitTest {
   }
 
   @Test
-  void aFailureAfterTheCommandCommittedIs500WithItsOwnCodeAndIsReplayed() throws Exception {
+  void aFailureAfterTheCommandCommittedIs500OutcomeUnknownAndIsReplayed() throws Exception {
     int before = credits();
     mvc.perform(grant("k-after", "fails-after-commit"))
         .andExpect(status().isInternalServerError())
-        .andExpect(jsonPath("$.code").value("credit.store-unavailable"))
+        .andExpect(jsonPath("$.code").value("store.outcome-unknown"))
         .andExpect(header().doesNotExist("Retry-After"));
     mvc.perform(grant("k-after", "fails-after-commit"))
         .andExpect(status().isInternalServerError())
@@ -198,7 +199,7 @@ class IdempotencyCommitTest {
     mvc.perform(grant(null, "handler-fails")).andExpect(status().isServiceUnavailable());
     mvc.perform(grant(null, "fails-after-commit"))
         .andExpect(status().isInternalServerError())
-        .andExpect(jsonPath("$.code").value("credit.store-unavailable"));
+        .andExpect(jsonPath("$.code").value("store.outcome-unknown"));
     mvc.perform(grant(null, "commit-fails"))
         .andExpect(status().isInternalServerError())
         .andExpect(jsonPath("$.code").value("store.outcome-unknown"));
