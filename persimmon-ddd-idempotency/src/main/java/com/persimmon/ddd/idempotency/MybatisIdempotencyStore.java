@@ -30,7 +30,7 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
   }
 
   @Override
-  public Claim claim(Key key, String fingerprint, Duration lease, String token) {
+  public Claim claim(Key key, String fingerprint, Duration lease, String token, boolean retakeExpiredPending) {
     Objects.requireNonNull(token, "claim token");
     Instant now = clock.instant();
     mapper.delete(where(key).eq("state", "COMPLETE").le("expires_at", now));
@@ -55,7 +55,21 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
         return new Claim.Mismatch();
       }
       if (!"COMPLETE".equals(existing.getState())) {
-        return existing.getExpiresAt().isAfter(now) ? new Claim.InProgress() : new Claim.OutcomeUnknown();
+        if (existing.getExpiresAt().isAfter(now)) {
+          return new Claim.InProgress();
+        }
+        if (!retakeExpiredPending || !"PENDING".equals(existing.getState())) {
+          return new Claim.OutcomeUnknown();
+        }
+        // Past its lease and never taken: its command did not commit, so the key is freed and this call runs.
+        int freed = mapper.delete(where(key).eq("claim_token", existing.getClaimToken()).eq("state", "PENDING"));
+        log.info("event=idempotency_record action=retake_expired outcome={}", freed > 0 ? "freed" : "not_matched");
+        try {
+          mapper.insert(row);
+          return new Claim.Won(row.getClaimToken());
+        } catch (DuplicateKeyException raced) {
+          return new Claim.InProgress();
+        }
       }
       if (!existing.getExpiresAt().isAfter(now)) {
         return new Claim.InProgress();
@@ -72,7 +86,7 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
           null,
           new UpdateWrapper<IdempotencyRecord>()
               .eq("tenant_id", key.tenant()).eq("principal", key.principal()).eq("idempotency_key", key.value())
-              .eq("claim_token", token).eq("state", "PENDING")
+              .eq("claim_token", token).in("state", "PENDING", "TAKEN")
               .set("state", "COMPLETE")
               .set("response_status", response.status())
               .set("response_body", response.body())
@@ -84,6 +98,21 @@ public class MybatisIdempotencyStore implements IdempotencyStore {
       }
     } catch (tools.jackson.core.JacksonException e) {
       throw new IllegalStateException(e);
+    }
+  }
+
+  @Override
+  public void markTaken(Key key, String token) {
+    Objects.requireNonNull(token, "claim token");
+    int updated = mapper.update(
+        null,
+        new UpdateWrapper<IdempotencyRecord>()
+            .eq("tenant_id", key.tenant()).eq("principal", key.principal()).eq("idempotency_key", key.value())
+            .eq("claim_token", token).in("state", "PENDING", "TAKEN")
+            .set("state", "TAKEN"));
+    if (updated != 1) {
+      log.warn("event=idempotency_record action=mark_taken outcome=not_owned affected_rows={}", updated);
+      throw new IllegalStateException("idempotency key no longer held under this claim; the command must not commit");
     }
   }
 

@@ -4,6 +4,7 @@ import com.persimmon.ddd.application.CommandBus;
 import com.persimmon.ddd.application.CommandInterceptor;
 import com.persimmon.ddd.application.DomainEvents;
 import com.persimmon.ddd.application.QueryBus;
+import com.persimmon.ddd.application.IdempotencyKeys;
 import com.persimmon.ddd.application.UnitOfWork;
 import com.persimmon.ddd.core.IdGenerator;
 import jakarta.validation.ConstraintViolation;
@@ -58,8 +59,9 @@ public class PersimmonDddAutoConfiguration {
   @Bean
   @ConditionalOnMissingBean
   @ConditionalOnBean(UnitOfWork.class)
-  public TransactionCommandInterceptor persimmonTransactionCommandInterceptor(UnitOfWork unitOfWork) {
-    return new TransactionCommandInterceptor(unitOfWork);
+  public TransactionCommandInterceptor persimmonTransactionCommandInterceptor(
+      UnitOfWork unitOfWork, ObjectProvider<IdempotencyKeys> keys) {
+    return new TransactionCommandInterceptor(unitOfWork, keys.getIfAvailable());
   }
 
   @Bean

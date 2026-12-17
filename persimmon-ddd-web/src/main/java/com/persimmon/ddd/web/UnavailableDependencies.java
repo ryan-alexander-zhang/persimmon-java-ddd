@@ -1,5 +1,6 @@
 package com.persimmon.ddd.web;
 
+import com.persimmon.ddd.application.OutcomeUnknownException;
 import java.sql.SQLException;
 import java.sql.SQLNonTransientConnectionException;
 import java.sql.SQLTimeoutException;
@@ -44,13 +45,19 @@ public final class UnavailableDependencies {
     this.retryAfter = retryAfter;
   }
 
-  /** The first throwable in the cause chain, or an origin's, that means a dependency is unavailable, else null. */
+  /**
+   * The first throwable in the cause chain, or an origin's, that means a dependency is unavailable, else null. The
+   * walk stops at an {@link OutcomeUnknownException}: what it wraps may have taken effect, so it is never a 503.
+   */
   public Throwable cause(Throwable ex) {
     return cause(ex, 0);
   }
 
   private Throwable cause(Throwable ex, int depth) {
     for (Throwable t = ex; t != null && depth < 16; depth++, t = t.getCause()) {
+      if (t instanceof OutcomeUnknownException) {
+        return null;
+      }
       if (unavailable.test(t)) {
         return t;
       }

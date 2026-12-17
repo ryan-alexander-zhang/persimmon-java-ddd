@@ -252,7 +252,7 @@ class IdempotencyConcurrencyTest {
   private IdempotencyFilter filter(IdempotencyStore store) {
     return new IdempotencyFilter(store,
         new IdempotencyProperties(true, "Idempotency-Key", TTL, LEASE, false, List.of("POST"), DataSize.ofMegabytes(1), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(), "idempotency.unavailable"),
-        json, ResponseRetention.DEFAULT, List.of());
+        json, List.of(Retentions.everywhere(Retentions.ANSWER_DECIDES)), List.of());
   }
 
   static final class TestClock extends Clock {

@@ -2,6 +2,7 @@ package com.persimmon.ddd.idempotency;
 
 import tools.jackson.core.exc.JacksonIOException;
 import tools.jackson.databind.json.JsonMapper;
+import com.persimmon.ddd.application.RequestOutcome;
 import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Claim;
 import com.persimmon.ddd.idempotency.IdempotencyStore.Key;
@@ -34,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -55,16 +57,26 @@ import org.springframework.web.util.pattern.PathPatternParser;
  * request" is the same method, path, query, content type, body and declared
  * {@code fingerprint-headers}. A retry of the same request gets the stored response; a different
  * request under the same key is 422; a retry
- * while the first is still running is 409. An expired pending claim returns 409 result-unknown
- * until its outcome is reconciled; it never permits automatic re-execution. A claim that fails
+ * while the first is still running is 409.
+ *
+ * <p>A key's outcome commits with the operation it keys: the claim, PENDING, commits on its own;
+ * the request's outermost command marks it TAKEN in its own transaction, so the mark commits exactly
+ * when the command does. After the answer the key is kept under TAKEN, kept under PENDING for a
+ * 2xx, freed under PENDING for any other answer, and left PENDING after a commit that failed once its
+ * handler returned. A repeat without a kept answer is 409 in-progress until the claim's lease ends;
+ * after it, a TAKEN key is 409 result-unknown (its command committed: read its effect, never send
+ * it under a new key) and a PENDING one is freed and the repeat runs. On the paths a {@link
+ * ResponseRetention} names, nothing marks, the retention decides what is kept, and a key pending past
+ * its lease is 409 result-unknown.
+ *
+ * <p>A claim that fails
  * because the store is unavailable is 503 with {@code Retry-After} and the code the handler's own 503
  * would carry ({@link UnavailableCodes}), {@code idempotency.unavailable} when none is configured;
  * {@code unavailable-code} names another code on {@code unavailable-code-paths} (every path when none
  * are listed).
  * The filter mints each claim's token, so a claim that threw (it may have landed) and a release
  * that failed go to the {@link ReleaseQueue}, which retries them: the request was not handed on.
- * A failure to keep the handler's answer leaves the claim pending and still sends that answer. Responses of 429 and 5xx are not stored, so the client
- * may retry them; a {@link ResponseRetention} bean changes which are.
+ * A failure to keep the handler's answer leaves the claim as it stands and still sends that answer.
  */
 public class IdempotencyFilter extends OncePerRequestFilter {
   private static final Logger log = LoggerFactory.getLogger(IdempotencyFilter.class);
@@ -74,7 +86,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final IdempotencyStore store;
   private final IdempotencyProperties properties;
   private final JsonMapper json;
-  private final ResponseRetention retention;
+  private final List<Retention> retentions;
   private final List<ProblemCustomizer> customizers;
   private final Set<String> methods;
   private final Set<String> replayedHeaders;
@@ -87,27 +99,33 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final List<PathPattern> requireKeyPaths;
   private final List<PathPattern> unavailableCodePaths;
 
+  /** A {@link ResponseRetention} with its paths parsed. */
+  private record Retention(ResponseRetention rule, List<PathPattern> paths) {}
+
   /** JDBC unavailability only, 1s {@code Retry-After}; nothing drains its {@link ReleaseQueue}. */
-  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json, ResponseRetention retention,
-      List<ProblemCustomizer> customizers) {
-    this(store, properties, json, retention, customizers, new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)),
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json,
+      List<ResponseRetention> retentions, List<ProblemCustomizer> customizers) {
+    this(store, properties, json, retentions, customizers, new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)),
         new ReleaseQueue(store));
   }
 
-  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json, ResponseRetention retention,
-      List<ProblemCustomizer> customizers, UnavailableDependencies unavailable, ReleaseQueue releases) {
-    this(store, properties, json, retention, customizers, unavailable, releases, UnavailableCodes.fixed(null));
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json,
+      List<ResponseRetention> retentions, List<ProblemCustomizer> customizers, UnavailableDependencies unavailable,
+      ReleaseQueue releases) {
+    this(store, properties, json, retentions, customizers, unavailable, releases, UnavailableCodes.fixed(null));
   }
 
-  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json, ResponseRetention retention,
-      List<ProblemCustomizer> customizers, UnavailableDependencies unavailable, ReleaseQueue releases, UnavailableCodes unavailableCodes) {
+  /** Refuses a retention that names no path, and two whose paths overlap. */
+  public IdempotencyFilter(IdempotencyStore store, IdempotencyProperties properties, JsonMapper json,
+      List<ResponseRetention> retentions, List<ProblemCustomizer> customizers, UnavailableDependencies unavailable,
+      ReleaseQueue releases, UnavailableCodes unavailableCodes) {
     this.unavailableCodes = unavailableCodes;
     this.unavailable = unavailable;
     this.releases = releases;
     this.store = store;
     this.properties = properties;
     this.json = json;
-    this.retention = retention;
+    this.retentions = retentions(retentions);
     this.customizers = customizers;
     this.methods = properties.methods().stream().map(m -> m.toUpperCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
     this.replayedHeaders = new java.util.HashSet<>(REPLAYED_HEADERS);
@@ -150,9 +168,11 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     Key key = new Key(TenantContext.effective().value(), scoped(principal, request), rawKey);
     String fingerprint = fingerprint(buffered);
     String token = UUID.randomUUID().toString();
+    Retention retention = retentions.stream()
+        .filter(candidate -> matches(candidate.paths(), path)).findFirst().orElse(null);
     Claim claim;
     try {
-      claim = store.claim(key, fingerprint, properties.lease(), token);
+      claim = store.claim(key, fingerprint, properties.lease(), token, retention == null);
     } catch (RuntimeException e) {
       releases.add(key, token);
       Throwable cause = unavailable.cause(e);
@@ -167,7 +187,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       return;
     }
     switch (claim) {
-      case Claim.Won won -> execute(buffered, response, chain, key, won.token());
+      case Claim.Won won -> execute(buffered, response, chain, key, won.token(), retention);
       case Claim.Replay replay -> replay(response, replay.response());
       case Claim.InProgress inProgress -> {
         response.setHeader(HttpHeaders.RETRY_AFTER, "1");
@@ -181,8 +201,12 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     }
   }
 
-  private void execute(HttpServletRequest request, HttpServletResponse response, FilterChain chain, Key key, String token)
-      throws ServletException, IOException {
+  private void execute(HttpServletRequest request, HttpServletResponse response, FilterChain chain, Key key, String token,
+      Retention retention) throws ServletException, IOException {
+    RequestOutcome outcome = RequestOutcome.current().orElse(null);
+    if (retention == null && outcome != null) {
+      outcome.pendingKey(new RequestOutcome.PendingKey(key.tenant(), key.principal(), key.value(), token));
+    }
     ContentCachingResponseWrapper wrapper = new ContentCachingResponseWrapper(response);
     chain.doFilter(request, wrapper);
     Map<String, String> headers = new LinkedHashMap<>();
@@ -195,7 +219,7 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       headers.put(HttpHeaders.CONTENT_TYPE, wrapper.getContentType());
     }
     StoredResponse stored = new StoredResponse(wrapper.getStatus(), wrapper.getContentAsByteArray(), headers);
-    record(key, token, stored);
+    record(key, token, stored, () -> settles(stored, retention, outcome));
     try {
       wrapper.copyBodyToResponse();
     } catch (IOException | RuntimeException e) {
@@ -204,18 +228,36 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     }
   }
 
+  /** Whether the answer settles the key: true keeps it, false frees the key, null leaves the key as it stands. */
+  private static Boolean settles(StoredResponse stored, Retention retention, RequestOutcome outcome) {
+    if (retention != null) {
+      return retention.rule().retain(stored);
+    }
+    if (outcome != null && outcome.commitFailed()) {
+      return null; // the mark landed with the commit or did not: PENDING until its lease ends, then decided by it
+    }
+    if (outcome != null && outcome.committed()) {
+      return true; // TAKEN
+    }
+    return stored.status() >= 200 && stored.status() < 300; // a 2xx made a write outside an outermost command
+  }
+
   /**
-   * Keeps or releases the handler's answer. A failure to keep it is logged and leaves the claim
-   * pending (in-progress, then result-unknown; a write that did land replays); the client still
-   * gets the handler's answer.
+   * Keeps or releases the handler's answer, or leaves the key as it stands. A failure to keep it is
+   * logged and leaves the claim as it was (in-progress, then decided by its state past the lease); the
+   * client still gets the handler's answer.
    */
-  private void record(Key key, String token, StoredResponse stored) {
-    boolean retain;
+  private void record(Key key, String token, StoredResponse stored, Supplier<Boolean> decision) {
+    Boolean retain;
     try {
-      retain = retention.retain(stored);
+      retain = decision.get();
     } catch (RuntimeException e) {
       log.error("event=idempotency_record action=retention outcome=error response_status={} error_type={}",
           stored.status(), e.getClass().getName());
+      return;
+    }
+    if (retain == null) {
+      log.warn("event=idempotency_record action=leave outcome=commit_unknown response_status={}", stored.status());
       return;
     }
     if (retain) {
@@ -287,6 +329,39 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       code = unavailableCodes.of(request);
     }
     return code == null ? "idempotency.unavailable" : code;
+  }
+
+  /** Parses each retention's paths; refuses one that names none, and two whose paths overlap. */
+  private static List<Retention> retentions(List<ResponseRetention> rules) {
+    List<Retention> parsed = new java.util.ArrayList<>();
+    for (ResponseRetention rule : rules) {
+      List<String> named = rule.paths() == null ? List.of() : rule.paths();
+      if (named.isEmpty()) {
+        throw new IllegalStateException(rule.getClass().getName()
+            + " names no path: a ResponseRetention decides keys only on the paths it names");
+      }
+      Retention retention = new Retention(rule, named.stream().map(PathPatternParser.defaultInstance::parse).toList());
+      for (Retention other : parsed) {
+        for (PathPattern mine : retention.paths()) {
+          for (PathPattern theirs : other.paths()) {
+            if (overlap(mine, theirs)) {
+              throw new IllegalStateException("ResponseRetention paths overlap: " + mine.getPatternString()
+                  + " (" + rule.getClass().getName() + ") and " + theirs.getPatternString()
+                  + " (" + other.rule().getClass().getName() + ")");
+            }
+          }
+        }
+      }
+      parsed.add(retention);
+    }
+    return List.copyOf(parsed);
+  }
+
+  /** ponytail: two patterns overlap when they are equal or either matches the other read as a path; no full intersection. */
+  private static boolean overlap(PathPattern a, PathPattern b) {
+    return a.getPatternString().equals(b.getPatternString())
+        || a.matches(PathContainer.parsePath(b.getPatternString()))
+        || b.matches(PathContainer.parsePath(a.getPatternString()));
   }
 
   private static boolean matches(List<PathPattern> patterns, PathContainer path) {

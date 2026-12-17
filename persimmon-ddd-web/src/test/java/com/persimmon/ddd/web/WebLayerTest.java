@@ -129,6 +129,16 @@ class WebLayerTest {
       throw new EntityNotFoundException("no such proxy").with("proxy", "p-1000007");
     }
 
+    @PostMapping("/t/outcome-unknown")
+    void outcomeUnknown(@RequestParam boolean wrapped) {
+      var unknown = new com.persimmon.ddd.application.OutcomeUnknownException("the SMS went out, the save did not",
+          new DataAccessResourceFailureException("connection lost"));
+      if (wrapped) {
+        throw new IllegalStateException("handler failed", unknown);
+      }
+      throw unknown;
+    }
+
     @PostMapping("/t/store-down")
     void storeDown() {
       throw new IllegalStateException("mapper failed", new DataAccessResourceFailureException("password=secret"));
@@ -217,6 +227,16 @@ class WebLayerTest {
     @GetMapping("/t/slice")
     Slice<String> slice() {
       return new Slice<>(List.of("a"), new Cursor("next-1"));
+    }
+  }
+
+  @Test
+  void anOutcomeUnknownIs500WhateverItWrapsNever503() throws Exception {
+    for (String wrapped : new String[] {"false", "true"}) {
+      mvc.perform(post("/t/outcome-unknown").param("wrapped", wrapped))
+          .andExpect(status().isInternalServerError())
+          .andExpect(header().doesNotExist("Retry-After"))
+          .andExpect(jsonPath("$.code").value("store.outcome-unknown"));
     }
   }
 

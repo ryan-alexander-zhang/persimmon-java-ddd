@@ -95,8 +95,8 @@ class IdempotencyTest {
 
     @Bean
     ResponseRetention retention() {
-      return response -> ResponseRetention.DEFAULT.retain(response)
-          || response.status() == 504 && new String(response.body(), StandardCharsets.UTF_8).contains("result-unknown");
+      return Retentions.everywhere(response -> Retentions.ANSWER_DECIDES.test(response)
+          || response.status() == 504 && new String(response.body(), StandardCharsets.UTF_8).contains("result-unknown"));
     }
   }
 

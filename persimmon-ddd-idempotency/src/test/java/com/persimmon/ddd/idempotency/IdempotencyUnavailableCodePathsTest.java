@@ -51,12 +51,15 @@ class IdempotencyUnavailableCodePathsTest {
     IdempotencyStore store() {
       return new IdempotencyStore() {
         @Override
-        public Claim claim(Key key, String fingerprint, Duration lease, String token) {
+        public Claim claim(Key key, String fingerprint, Duration lease, String token, boolean retakeExpiredPending) {
           throw new CannotGetJdbcConnectionException("down", new SQLTransientConnectionException("Connection is not available"));
         }
 
         @Override
         public void complete(Key key, String token, StoredResponse response, Duration ttl) {}
+
+        @Override
+        public void markTaken(Key key, String token) {}
 
         @Override
         public void abandon(Key key, String token) {}

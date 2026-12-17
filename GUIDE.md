@@ -184,7 +184,13 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   the request maps to (the first package under the application's base package), else
   `persimmon.ddd.web.unavailable.code` when set, and is logged at WARN with class names only. Throw a `DomainException` whose code has `ErrorCategory.UNAVAILABLE` for other
   dependencies (an upstream API). Every 503 carries `Retry-After`
-  (`persimmon.ddd.web.unavailable.retry-after`, 1s). A `ProblemCustomizer`
+  (`persimmon.ddd.web.unavailable.retry-after`, 1s). A 503 means nothing was done: it is answered
+  only while no outermost command of the request has committed (the first command the request's
+  thread sends while no other runs; `RequestOutcome` records it). After one committed, the same
+  failure is a 500 with its own code; a commit that failed once its handler returned, so it may or
+  may not have landed, is 500 `store.outcome-unknown`. A handler whose store fails after it made an
+  effect outside the store throws `OutcomeUnknownException` (persimmon-ddd-application): it is
+  answered 500 `store.outcome-unknown` whatever it wraps, a lost connection never making it a 503. A `ProblemCustomizer`
   bean adds properties or response headers to every problem detail, the ones Spring MVC writes and
   the ones persimmon filters write before MVC (idempotency answers carry `code`
   `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`, `.unavailable`).
@@ -209,23 +215,36 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   so the same key under another value of one (or absent instead of empty) is a separate call that
   runs. Then the `principal` column holds a SHA-256 of the principal and those headers instead of
   the principal; no migration, and the key keeps its 255 characters. Declaring or changing the list
-  re-keys every request, so a retry of a call made before the change runs again. Completed responses expire after `persimmon.ddd.idempotency.ttl` (24h). A 429 or
-  5xx is not stored, so a retry with the same key runs again; a `ResponseRetention` bean decides
-  otherwise (e.g. keep a 504 that says the outcome is unknown).
+  re-keys every request, so a retry of a call made before the change runs again. Completed responses expire after `persimmon.ddd.idempotency.ttl` (24h).
+  A key's outcome commits with the operation it keys: the claim (`PENDING`) commits on its own, and
+  the request's outermost command marks the key `TAKEN` in its own transaction, after its handler
+  returns and before its commit, so the mark commits exactly when the command does. The answer is
+  then kept under a `TAKEN` key, kept under a `PENDING` one for a 2xx (a write outside any command),
+  and the key is freed for any other answer, whatever its status; after a commit that failed once
+  its handler returned, the key stays `PENDING`. A command that manages its own transactions is
+  refused under a key, as nothing would mark it. The key store must be in the database the unit of
+  work's transaction manager commits to; the application does not start otherwise. Calls a command
+  makes outside its transaction (another DataSource, a provider, a nested command's own
+  transaction) must be idempotent by a key derived from the request's, or deferred past the commit
+  through the outbox: the filter cannot see them, and a repeat after a rollback makes them again.
+  A `ResponseRetention` bean decides keys by their answer on the `paths()` it names only, for
+  handlers whose effect is outside any transaction (a relay to a provider); there nothing marks.
+  A retention naming no path, or two whose paths overlap, stop the application from starting.
 - `persimmon-ddd-openapi`: springdoc with the problem schema and default error responses on every
   operation; `/swagger-ui.html`.
 
 ### Idempotency recovery and upgrades
 
-`lease` (default 1m) is how long an unfinished request reports `409 idempotency.in-progress`
-with `Retry-After: 1`. After the lease, it reports `409 idempotency.result-unknown` without
-`Retry-After`; neither a retry nor cleanup removes that pending claim, even after 24h. The
+`lease` (default 1m) is how long a key without a kept answer reports `409 idempotency.in-progress`
+with `Retry-After: 1`. After the lease, a `TAKEN` key reports `409 idempotency.result-unknown`
+without `Retry-After` (its command committed: read its effect, never send it again under a new
+key); a key still `PENDING`, whose command certainly did not commit, is freed and the repeat runs.
+On a `ResponseRetention` path a key pending past its lease reports result-unknown, and neither a
+retry nor cleanup removes it, even after 24h. The
 original owner can still save its response after the lease. If execution throws, the filter
 does not release the claim. If keeping the answer fails (`ResponseRetention` or `complete` throws),
-the claim stays pending (in-progress, then result-unknown; a write that did land replays) and the
-client still gets the handler's answer, never a substitute 500.
-Only a response explicitly rejected by `ResponseRetention`, or a claim that threw, releases the
-pending claim. A claim that fails because the store is unreachable (the same rule as the web
+the claim stays as it was (in-progress, then decided by its state past the lease) and the
+client still gets the handler's answer, never a substitute 500. A claim that fails because the store is unreachable (the same rule as the web
 module's 503) answers 503 with `Retry-After` before the handler runs, carrying the code the
 handler's own 503 would (`persimmon.ddd.web.unavailable.codes.<context>`, else `.code`;
 `idempotency.unavailable` when neither is set): to the client it is the service's outage, retried
@@ -273,8 +292,8 @@ recovered response, or release the claim only after proving the operation was no
 the original execution can no longer send. Use the row's claim token when completing or releasing
 it. There is no automatic reconciliation endpoint; this is an operator or application recovery
 step. Do not delete unknown claims, switch keys, or extend the lease as a substitute for checking
-the external result. The default retention policy still releases 429 and 5xx responses; external
-integrations must supply a `ResponseRetention` that retains responses whose effects are unknown.
+the external result. A `ResponseRetention` for a relay must keep every answer whose effect is
+unknown on the paths it names.
 
 The ownership fix adds nullable `claim_token` in migration V2 for H2, PostgreSQL and MySQL;
 V1 is unchanged. Apply V2 before running the new code (the Flyway module does this at startup).
@@ -282,6 +301,11 @@ Existing completed responses still replay, and existing pending rows without a t
 blocked when their lease expires; reconcile those legacy rows separately. Custom
 `IdempotencyStore` implementations and direct callers must carry `Claim.Won.token()` into
 `complete` and `abandon`; completion must fail if the token no longer owns a pending row.
+
+0.2 adds the `TAKEN` state, written in the outermost command's transaction (`markTaken`); the
+`state` column already fits it, so there is no migration. `ResponseRetention` gains `paths()` and
+no longer has an application-wide default: declare one only for the paths it decides.
+`IdempotencyStore` implementations add `markTaken` and the five-argument `claim`.
 
 Drain and stop every old instance, including its purge scheduler, before enabling new writers.
 Old instances do not check tokens and can still delete or overwrite new rows; mixed-version

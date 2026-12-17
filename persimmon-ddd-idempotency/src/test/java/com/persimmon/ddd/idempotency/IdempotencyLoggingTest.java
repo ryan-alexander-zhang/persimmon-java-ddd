@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -111,9 +113,9 @@ class IdempotencyLoggingTest {
   @MethodSource("refusals")
   void refusalsExplainWhyBusinessDidNotRun(Claim claim, int status, String code, String retryAfter) throws Exception {
     IdempotencyStore target = mock(IdempotencyStore.class);
-    when(target.claim(any(), any(), any(), any())).thenReturn(claim);
+    when(target.claim(any(), any(), any(), any(), anyBoolean())).thenReturn(claim);
     MockHttpServletResponse response = new MockHttpServletResponse();
-    invoke(target, ResponseRetention.DEFAULT, request(), response, (r, s) -> fail("must not execute"));
+    invoke(target, Retentions.ANSWER_DECIDES, request(), response, (r, s) -> fail("must not execute"));
     assertEquals(status, response.getStatus());
     assertEquals(code, json.readTree(response.getContentAsString()).get("code").asText());
     assertEquals(retryAfter, response.getHeader("Retry-After"));
@@ -147,7 +149,7 @@ class IdempotencyLoggingTest {
     if (input.equals("large")) request.setContent(new byte[1025]);
     IdempotencyStore target = mock(IdempotencyStore.class);
     MockHttpServletResponse response = new MockHttpServletResponse();
-    invoke(target, ResponseRetention.DEFAULT, request, response, (r, s) -> fail("must not execute"));
+    invoke(target, Retentions.ANSWER_DECIDES, request, response, (r, s) -> fail("must not execute"));
     assertEquals(status, response.getStatus());
     assertEquals(code, json.readTree(response.getContentAsString()).get("code").asText());
     assertMessages("event=idempotency_decision outcome=rejected code=" + code + " response_status=" + status);
@@ -157,9 +159,9 @@ class IdempotencyLoggingTest {
   @Test
   void replayIsIdentifiedWithoutExecutingOrChangingTheStoredResponse() throws Exception {
     IdempotencyStore target = mock(IdempotencyStore.class);
-    when(target.claim(any(), any(), any(), any())).thenReturn(new Claim.Replay(stored()));
+    when(target.claim(any(), any(), any(), any(), anyBoolean())).thenReturn(new Claim.Replay(stored()));
     MockHttpServletResponse response = new MockHttpServletResponse();
-    invoke(target, ResponseRetention.DEFAULT, request(), response, (r, s) -> fail("must not execute"));
+    invoke(target, Retentions.ANSWER_DECIDES, request(), response, (r, s) -> fail("must not execute"));
     assertEquals(202, response.getStatus());
     assertEquals("body-secret", response.getContentAsString());
     assertEquals("true", response.getHeader("Idempotent-Replayed"));
@@ -171,9 +173,9 @@ class IdempotencyLoggingTest {
   void claimFailureIsCorrelatedAndTheSameExceptionEscapes() {
     IdempotencyStore target = mock(IdempotencyStore.class);
     RuntimeException failure = new IllegalStateException();
-    when(target.claim(any(), any(), any(), any())).thenThrow(failure);
+    when(target.claim(any(), any(), any(), any(), anyBoolean())).thenThrow(failure);
     assertSame(failure, assertThrows(IllegalStateException.class, () -> invoke(target,
-        ResponseRetention.DEFAULT, request(), new MockHttpServletResponse(), (r, s) -> fail("must not execute"))));
+        Retentions.ANSWER_DECIDES, request(), new MockHttpServletResponse(), (r, s) -> fail("must not execute"))));
     assertMessages("event=idempotency_decision outcome=error stage=claim error_type=java.lang.IllegalStateException");
     assertEquals(Level.ERROR, events.list.getFirst().getLevel());
     assertCorrelation();
@@ -182,7 +184,7 @@ class IdempotencyLoggingTest {
   @Test
   void completionIsLoggedOnlyAfterTheRecordIsSavedAndBeforeResponseCopy() throws Exception {
     MockHttpServletResponse response = new MockHttpServletResponse();
-    invoke(store, ResponseRetention.DEFAULT, request(), response, (r, s) -> {
+    invoke(store, Retentions.ANSWER_DECIDES, request(), response, (r, s) -> {
       assertTrue(events.list.isEmpty(), "no generic entry or admission-success log");
       s.getWriter().write("body-secret");
     });
@@ -202,7 +204,7 @@ class IdempotencyLoggingTest {
       throw failure;
     }).when(target).complete(any(), any(), any(), any());
     MockHttpServletResponse response = new MockHttpServletResponse();
-    invoke(target, ResponseRetention.DEFAULT, request(), response, (r, s) -> {
+    invoke(target, Retentions.ANSWER_DECIDES, request(), response, (r, s) -> {
       ((HttpServletResponse) s).setHeader("X-Source", "upstream");
       s.getWriter().write("body-secret");
     });
@@ -289,11 +291,11 @@ class IdempotencyLoggingTest {
     IdempotencyStore target = store;
     if (!source.equals("executed")) {
       target = mock(IdempotencyStore.class);
-      when(target.claim(any(), any(), any(), any())).thenReturn(source.equals("replay")
+      when(target.claim(any(), any(), any(), any(), anyBoolean())).thenReturn(source.equals("replay")
           ? new Claim.Replay(stored()) : new Claim.InProgress());
     }
     IdempotencyStore chosen = target;
-    Exception thrown = assertThrows(Exception.class, () -> invoke(chosen, ResponseRetention.DEFAULT,
+    Exception thrown = assertThrows(Exception.class, () -> invoke(chosen, Retentions.ANSWER_DECIDES,
         request(), response, (r, s) -> {
           assertEquals("executed", source, "short circuits must not run business");
           ((HttpServletResponse) s).setStatus(202);
@@ -325,7 +327,7 @@ class IdempotencyLoggingTest {
         throw failure;
       }
     };
-    assertSame(failure, assertThrows(IOException.class, () -> invoke(store, ResponseRetention.DEFAULT,
+    assertSame(failure, assertThrows(IOException.class, () -> invoke(store, Retentions.ANSWER_DECIDES,
         request(), response, (r, s) -> s.getWriter().write("body-secret"))));
     assertEquals(1, flushes.get());
     assertEquals("COMPLETE", state());
@@ -340,20 +342,20 @@ class IdempotencyLoggingTest {
     MockHttpServletRequest request = request();
     request.setMethod("GET");
     IdempotencyStore target = mock(IdempotencyStore.class);
-    invoke(target, ResponseRetention.DEFAULT, request, new MockHttpServletResponse(), (r, s) -> {});
+    invoke(target, Retentions.ANSWER_DECIDES, request, new MockHttpServletResponse(), (r, s) -> {});
     assertTrue(events.list.isEmpty());
     verifyNoInteractions(target);
     request.setMethod("POST");
-    invoke(store, ResponseRetention.DEFAULT, request, new MockHttpServletResponse(), (r, s) -> {});
+    invoke(store, Retentions.ANSWER_DECIDES, request, new MockHttpServletResponse(), (r, s) -> {});
     assertMessages("event=idempotency_record action=complete outcome=saved response_status=200");
     assertEquals(Map.of("requestId", "req-42"), events.list.getFirst().getMDCPropertyMap());
   }
 
-  private void invoke(IdempotencyStore target, ResponseRetention retention, MockHttpServletRequest request,
+  private void invoke(IdempotencyStore target, Predicate<StoredResponse> retention, MockHttpServletRequest request,
       HttpServletResponse response, FilterChain chain) throws Exception {
     IdempotencyFilter filter = new IdempotencyFilter(target,
         new IdempotencyProperties(true, "Idempotency-Key", TTL, LEASE, true,
-            List.of("POST"), DataSize.ofBytes(1024), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(), "idempotency.unavailable"), json, retention, List.of());
+            List.of("POST"), DataSize.ofBytes(1024), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(), "idempotency.unavailable"), json, List.of(Retentions.everywhere(retention)), List.of());
     new RequestIdFilter("X-Request-Id").doFilter(request, response,
         (r, s) -> filter.doFilter(r, s, chain));
   }

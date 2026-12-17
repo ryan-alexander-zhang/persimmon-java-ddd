@@ -106,6 +106,15 @@ public class WebAutoConfiguration {
     return registration;
   }
 
+  /** Before every other persimmon filter, so the idempotency filter and the commands see the same record. */
+  @Bean
+  @ConditionalOnMissingBean(name = "persimmonRequestOutcomeFilter")
+  public FilterRegistrationBean<RequestOutcomeFilter> persimmonRequestOutcomeFilter() {
+    FilterRegistrationBean<RequestOutcomeFilter> registration = new FilterRegistrationBean<>(new RequestOutcomeFilter());
+    registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
+    return registration;
+  }
+
   @Configuration(proxyBeanMethods = false)
   @ConditionalOnClass(ConstraintViolationException.class)
   static class ConstraintViolationConfiguration {

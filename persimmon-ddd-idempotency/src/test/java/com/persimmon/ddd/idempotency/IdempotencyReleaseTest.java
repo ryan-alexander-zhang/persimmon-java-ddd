@@ -3,6 +3,7 @@ package com.persimmon.ddd.idempotency;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -18,7 +19,9 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLTransientConnectionException;
 import java.time.Clock;
 import java.time.Duration;
+import com.persimmon.ddd.idempotency.IdempotencyStore.StoredResponse;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,10 +58,10 @@ class IdempotencyReleaseTest {
     doAnswer(call -> {
       call.callRealMethod();
       throw new RuntimeException(new SQLTransientConnectionException("acknowledgement lost"));
-    }).when(lost).claim(any(), any(), any(), any());
+    }).when(lost).claim(any(), any(), any(), any(), anyBoolean());
     ReleaseQueue releases = new ReleaseQueue(store);
 
-    MockHttpServletResponse unavailable = invoke(lost, releases, ResponseRetention.DEFAULT);
+    MockHttpServletResponse unavailable = invoke(lost, releases, Retentions.ANSWER_DECIDES);
     assertEquals(503, unavailable.getStatus());
     assertEquals("PENDING", state());
     assertEquals(1, releases.size());
@@ -66,7 +69,7 @@ class IdempotencyReleaseTest {
     releases.drain();
     assertEquals(0, rows());
     assertEquals(0, releases.size());
-    MockHttpServletResponse retry = invoke(store, releases, ResponseRetention.DEFAULT);
+    MockHttpServletResponse retry = invoke(store, releases, Retentions.ANSWER_DECIDES);
     assertEquals("sent", retry.getContentAsString());
     assertEquals(1, executed.get());
   }
@@ -77,9 +80,9 @@ class IdempotencyReleaseTest {
     doAnswer(call -> {
       call.callRealMethod();
       throw new IllegalStateException("not a connection problem");
-    }).when(lost).claim(any(), any(), any(), any());
+    }).when(lost).claim(any(), any(), any(), any(), anyBoolean());
     ReleaseQueue releases = new ReleaseQueue(store);
-    assertThrows(IllegalStateException.class, () -> invoke(lost, releases, ResponseRetention.DEFAULT));
+    assertThrows(IllegalStateException.class, () -> invoke(lost, releases, Retentions.ANSWER_DECIDES));
     releases.drain();
     assertEquals(0, rows());
     assertEquals(0, executed.get());
@@ -119,12 +122,12 @@ class IdempotencyReleaseTest {
     verify(down, times(1)).abandon(any(), any());
   }
 
-  private MockHttpServletResponse invoke(IdempotencyStore target, ReleaseQueue releases, ResponseRetention retention)
+  private MockHttpServletResponse invoke(IdempotencyStore target, ReleaseQueue releases, Predicate<StoredResponse> retention)
       throws Exception {
     IdempotencyFilter filter = new IdempotencyFilter(target,
         new IdempotencyProperties(true, "Idempotency-Key", Duration.ofHours(24), Duration.ofMinutes(1), false,
             List.of("POST"), DataSize.ofKilobytes(1), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(), "idempotency.unavailable"),
-        json, retention, List.of(), new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)), releases);
+        json, List.of(Retentions.everywhere(retention)), List.of(), new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)), releases);
     MockHttpServletRequest request = new MockHttpServletRequest("POST", "/messages");
     request.addHeader("Idempotency-Key", "k-1");
     request.setContent("{}".getBytes(StandardCharsets.UTF_8));

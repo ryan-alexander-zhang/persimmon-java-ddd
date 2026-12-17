@@ -53,7 +53,7 @@ class IdempotencyUnavailableTest {
     IdempotencyStore store() {
       return new IdempotencyStore() {
         @Override
-        public Claim claim(Key key, String fingerprint, Duration lease, String token) {
+        public Claim claim(Key key, String fingerprint, Duration lease, String token, boolean retakeExpiredPending) {
           if (key.value().equals("down")) {
             throw new RuntimeException("mapper failed", new CannotGetJdbcConnectionException("password=secret",
                 new SQLTransientConnectionException("HikariPool-1 - Connection is not available, request timed out")));
@@ -63,6 +63,9 @@ class IdempotencyUnavailableTest {
 
         @Override
         public void complete(Key key, String token, StoredResponse response, Duration ttl) {}
+
+        @Override
+        public void markTaken(Key key, String token) {}
 
         @Override
         public void abandon(Key key, String token) {}

@@ -4,7 +4,13 @@ import tools.jackson.databind.json.JsonMapper;
 import com.persimmon.ddd.web.ProblemCustomizer;
 import com.persimmon.ddd.web.UnavailableCodes;
 import com.persimmon.ddd.web.UnavailableDependencies;
+import com.persimmon.ddd.application.IdempotencyKeys;
+import com.persimmon.ddd.application.UnitOfWork;
 import java.time.Clock;
+import javax.sql.DataSource;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.ResourceTransactionManager;
 import java.time.Duration;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.mybatis.spring.mapper.MapperFactoryBean;
@@ -45,16 +51,42 @@ public class IdempotencyAutoConfiguration {
   @Bean
   @ConditionalOnMissingBean(name = "persimmonIdempotencyFilter")
   public FilterRegistrationBean<IdempotencyFilter> persimmonIdempotencyFilter(
-      IdempotencyStore store, IdempotencyProperties properties, ObjectProvider<JsonMapper> json, ObjectProvider<ResponseRetention> retention,
+      IdempotencyStore store, IdempotencyProperties properties, ObjectProvider<JsonMapper> json, ObjectProvider<ResponseRetention> retentions,
       ObjectProvider<ProblemCustomizer> customizers, ObjectProvider<UnavailableDependencies> unavailable, ReleaseQueue releases,
       ObjectProvider<UnavailableCodes> unavailableCodes) {
     FilterRegistrationBean<IdempotencyFilter> registration = new FilterRegistrationBean<>(new IdempotencyFilter(
-        store, properties, json.getIfAvailable(JsonMapper::new), retention.getIfAvailable(() -> ResponseRetention.DEFAULT),
+        store, properties, json.getIfAvailable(JsonMapper::new), retentions.orderedStream().toList(),
         customizers.orderedStream().toList(),
         unavailable.getIfAvailable(() -> new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1))), releases,
         unavailableCodes.getIfAvailable(() -> UnavailableCodes.fixed(null))));
     registration.setOrder(properties.filterOrder());
     return registration;
+  }
+
+  /**
+   * Marks keys TAKEN in the outermost command's transaction. Refuses to start unless the key store's DataSource is
+   * the one the unit of work's transaction manager commits to: elsewhere the mark would not commit with the command.
+   */
+  @Bean
+  @ConditionalOnMissingBean
+  public IdempotencyKeys persimmonIdempotencyKeys(IdempotencyStore store, SqlSessionFactory factory,
+      ObjectProvider<UnitOfWork> unitOfWork, ObjectProvider<PlatformTransactionManager> transactionManagers) {
+    if (unitOfWork.getIfAvailable() != null) {
+      DataSource keys = factory.getConfiguration().getEnvironment().getDataSource();
+      PlatformTransactionManager manager = transactionManagers.getIfUnique();
+      Object committed = manager instanceof ResourceTransactionManager resource ? resource.getResourceFactory() : null;
+      if (committed == null || unwrap(committed) != unwrap(keys)) {
+        throw new IllegalStateException("persimmon-ddd-idempotency's key store must be in the database the unit of "
+            + "work's transaction manager commits to, so a key's mark commits with its command; found "
+            + (manager == null ? "no single transaction manager" : manager.getClass().getName() + " over " + committed)
+            + " and the key store over " + keys);
+      }
+    }
+    return new StoreIdempotencyKeys(store);
+  }
+
+  private static Object unwrap(Object dataSource) {
+    return dataSource instanceof TransactionAwareDataSourceProxy proxy ? proxy.getTargetDataSource() : dataSource;
   }
 
   @Bean

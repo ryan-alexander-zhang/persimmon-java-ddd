@@ -1,9 +1,12 @@
 package com.persimmon.ddd.web;
 
+import com.persimmon.ddd.application.OutcomeUnknownException;
+import com.persimmon.ddd.application.RequestOutcome;
 import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.core.ErrorCategory;
 import com.persimmon.ddd.core.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import org.slf4j.Logger;
@@ -66,6 +69,11 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(Exception.class)
   public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex, HttpServletRequest request) {
+    for (Throwable t = ex; t != null; t = t.getCause()) {
+      if (t instanceof OutcomeUnknownException unknown) {
+        return respond(problems.of(unknown)); // wrapped, it is still the operation's unknown outcome
+      }
+    }
     Throwable cause = unavailable.cause(ex);
     if (cause != null) {
       log.warn("event=dependency_unavailable error_type={} cause_type={}", ex.getClass().getName(), cause.getClass().getName());
@@ -75,7 +83,32 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
     return respond(problems.of(HttpStatus.INTERNAL_SERVER_ERROR, null, List.of()));
   }
 
-  private ResponseEntity<ProblemDetail> respond(ProblemDetail problem) {
+  /**
+   * A 503 says nothing was done, so it is answered only while no outermost command of the request has committed. A
+   * commit that failed after its handler returned may or may not have landed: 500 {@code store.outcome-unknown}. A
+   * failure after a command committed keeps its own code as a 500.
+   */
+  private ProblemDetail afterCommands(ProblemDetail problem) {
+    RequestOutcome outcome = RequestOutcome.current().orElse(null);
+    if (outcome == null) {
+      return problem;
+    }
+    if (outcome.commitFailed()) {
+      log.warn("event=commit_outcome_unknown answered_status={}", problem.getStatus());
+      return problems.of(new OutcomeUnknownException(
+          "The change may or may not have been made; read its outcome before sending it again.", null));
+    }
+    if (outcome.committed() && problem.getStatus() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
+      ProblemDescriptor unexpected = ProblemDescriptor.of(ErrorCategory.UNEXPECTED);
+      problem.setStatus(unexpected.status());
+      problem.setType(URI.create(unexpected.type()));
+      problem.setTitle(unexpected.title());
+    }
+    return problem;
+  }
+
+  private ResponseEntity<ProblemDetail> respond(ProblemDetail answered) {
+    ProblemDetail problem = afterCommands(answered);
     ResponseEntity.BodyBuilder response = ResponseEntity.status(problem.getStatus());
     if (problem.getStatus() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
       response.header(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());

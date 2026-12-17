@@ -1,17 +1,19 @@
 package com.persimmon.ddd.idempotency;
 
 import com.persimmon.ddd.idempotency.IdempotencyStore.StoredResponse;
+import java.util.List;
 
 /**
- * Which responses settle an {@code Idempotency-Key} and are replayed for its TTL. Any other
- * response releases the key, so a retry with the same key runs again. Declare a bean to replace
- * the default, e.g. to also keep a 504 that says the outcome is unknown. Returning false authorizes
- * another execution; external side effects with unknown outcomes must be retained.
+ * Decides an {@code Idempotency-Key} by its answer, on the paths it names only: for handlers whose effect is outside
+ * any transaction (a relay to a provider), so no commit can mark the key. On those paths nothing marks the key,
+ * {@link #retain} decides whether the answer settles it, and a key pending past its lease has an unknown outcome.
+ * Elsewhere the key is TAKEN exactly when an outermost command commits under it, and that alone decides. A
+ * retention naming no path, or two whose paths overlap, stop the application from starting.
  */
-@FunctionalInterface
 public interface ResponseRetention {
-  /** Keeps responses below 500 except 429; external integrations must also retain uncertain outcomes. */
-  ResponseRetention DEFAULT = response -> response.status() < 500 && response.status() != 429;
+  /** Spring MVC path patterns, without the context path, that this retention decides. */
+  List<String> paths();
 
+  /** Whether the answer settles the key and is replayed; false releases it, so a repeat runs again. */
   boolean retain(StoredResponse response);
 }
