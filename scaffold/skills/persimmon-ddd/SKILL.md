@@ -67,11 +67,14 @@ Under an `Idempotency-Key` the key is taken exactly when the request's outermost
 never make it a `ManagesOwnTransactions` command (refused under a key).
 
 **Call outside the store.** An HTTP call, a provider, SMTP, another DataSource or a nested
-command's own transaction is not undone by a rollback, and a repeat makes it again. In order of
-preference: pass the callee a key derived from the request's `Idempotency-Key`; or make the call
-after the commit through the outbox (integration event or scheduled command); or, when neither
-fits, call synchronously and throw `OutcomeUnknownException(message, cause)` if the store then
-fails (answered 500 `store.outcome-unknown`, never resent on its own). A callee's timeout or
+command's own transaction is not undone by a rollback, and a repeat makes it again. Pass the callee a
+key derived from the request's `Idempotency-Key`, the same request's key always deriving the same
+one, which the callee keeps (and refuses with other parameters); or make the call after the commit
+through the outbox (integration event or scheduled command). Only an effect that does no harm made
+twice (an SMS whose first code is void) may instead be called synchronously, throwing
+`OutcomeUnknownException(message, cause)` if the store then fails (answered 500
+`store.outcome-unknown`, never resent on its own). Never for money or anything else that must not
+happen twice. A callee's timeout or
 missing answer is unknown, never "nothing done". GUIDE: "Effects outside the store".
 
 **Query.** Record implementing `Query<R>`, `QueryHandler<Q, R>` reading through a read-side port

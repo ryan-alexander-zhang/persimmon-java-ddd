@@ -320,19 +320,23 @@ A key settles with what committed, so the filter sees only the database the unit
 to. Anything else a handler does under a key is outside the store: a call to another service, a
 provider or SMTP, a write through another DataSource, a nested command's own transaction (one that
 opens `REQUIRES_NEW`). A repeat after the command rolled back makes it again. Make each one safe
-where it is made, in this order of preference:
+where it is made:
 
 1. **Keyed from the request's key.** Pass the callee an idempotency key derived from the request's
-   (the request key plus the operation, hashed), so a repeat is the same call to it: Billing's call
-   to Payment, Payment's to Stripe.
+   (the request key plus the operation, hashed), so a repeat is the same call to it: the same
+   request's key always derives the same key, the callee keeps it (Stripe keeps one at least 24
+   hours) and refuses it with other parameters. Billing's call to Payment, Payment's to Stripe.
 2. **After the commit, through the outbox.** Publish an integration event or schedule a command in
    the command's transaction; the call is made once it committed, at least once, never on a
    rollback. For a call whose result the answer does not need.
-3. **Neither possible:** call synchronously, and when the store then fails, throw
-   `OutcomeUnknownException(message, cause)`. It is answered 500 `store.outcome-unknown` whatever it
-   wraps, so no client sends the request again on its own. The key is still freed (nothing
-   committed), so a deliberate resend under the same key repeats the call: an exception to
-   remove, not a pattern.
+3. **Only for an effect that does no harm made twice** (an SMS whose first code is void): call
+   synchronously, and when the store then fails, throw `OutcomeUnknownException(message, cause)`.
+   It is answered 500 `store.outcome-unknown` whatever it wraps, so no client sends the request
+   again on its own. The key is still freed (nothing committed), so a deliberate resend under the
+   same key repeats the call, which such an effect allows.
+
+Never 3 for money or anything else that must not happen twice: 1 must hold, or the call goes
+through the outbox.
 
 The rest of the rules for a keyed endpoint:
 
