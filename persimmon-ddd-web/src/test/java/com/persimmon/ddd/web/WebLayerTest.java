@@ -129,6 +129,21 @@ class WebLayerTest {
       throw new EntityNotFoundException("no such proxy").with("proxy", "p-1000007");
     }
 
+    /** Its getter fails, so Spring cannot write the 200 body (HttpMessageNotWritableException, Spring's own 500). */
+    record Unwritable(String name) {
+      public String getBroken() {
+        throw new IllegalStateException("cannot be written");
+      }
+    }
+
+    @PostMapping("/t/unwritable")
+    Unwritable unwritable(@RequestParam boolean committed) {
+      if (committed) {
+        com.persimmon.ddd.application.RequestOutcome.current().orElseThrow().markCommitted();
+      }
+      return new Unwritable("x");
+    }
+
     @PostMapping("/t/outcome-unknown")
     void outcomeUnknown(@RequestParam boolean wrapped) {
       var unknown = new com.persimmon.ddd.application.OutcomeUnknownException("the SMS went out, the save did not",
@@ -228,6 +243,17 @@ class WebLayerTest {
     Slice<String> slice() {
       return new Slice<>(List.of("a"), new Cursor("next-1"));
     }
+  }
+
+  @Test
+  void springsOwn500AfterACommitIsAnOutcomeUnknownAndBeforeOneStaysAsSpringAnswersIt() throws Exception {
+    mvc.perform(post("/t/unwritable").param("committed", "true"))
+        .andExpect(status().isInternalServerError())
+        .andExpect(header().doesNotExist("Retry-After"))
+        .andExpect(jsonPath("$.code").value("store.outcome-unknown"));
+    mvc.perform(post("/t/unwritable").param("committed", "false"))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.code").doesNotExist());
   }
 
   @Test

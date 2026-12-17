@@ -104,11 +104,16 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
 
   private ResponseEntity<ProblemDetail> respond(ProblemDetail answered) {
     ProblemDetail problem = afterCommands(answered);
-    ResponseEntity.BodyBuilder response = ResponseEntity.status(problem.getStatus());
+    return ResponseEntity.status(problem.getStatus()).headers(retryAfter(problem, new HttpHeaders())).body(problem);
+  }
+
+  /** {@code headers} with {@code Retry-After} on a 503 and on nothing else. */
+  private HttpHeaders retryAfter(ProblemDetail problem, HttpHeaders headers) {
+    headers.remove(HttpHeaders.RETRY_AFTER);
     if (problem.getStatus() == HttpStatus.SERVICE_UNAVAILABLE.value()) {
-      response.header(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());
+      headers.set(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());
     }
-    return response.body(problem);
+    return headers;
   }
 
   /** What an unavailable dependency becomes: the configured code, else uncoded, category UNAVAILABLE. */
@@ -214,13 +219,23 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
     return new ResponseEntity<>(problems.invalid("Validation failed", errors), headers, HttpStatus.BAD_REQUEST);
   }
 
-  /** Stamps the request id on the problem details Spring builds for its own exceptions. */
+  /**
+   * Stamps the request id on the problem details Spring builds for its own exceptions, and answers its 5xx (a body
+   * that could not be written, an async timeout) by the same rule as ours: 500 store.outcome-unknown once an
+   * outermost command committed.
+   */
   @Override
   protected ResponseEntity<Object> handleExceptionInternal(
       Exception ex, Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
     ResponseEntity<Object> response = super.handleExceptionInternal(ex, body, headers, statusCode, request);
     if (response != null && response.getBody() instanceof ProblemDetail detail) {
       Problems.stamp(detail);
+      if (response.getStatusCode().is5xxServerError()) {
+        ProblemDetail problem = afterCommands(detail);
+        HttpHeaders kept = new HttpHeaders();
+        kept.addAll(response.getHeaders());
+        return ResponseEntity.status(problem.getStatus()).headers(retryAfter(problem, kept)).body(problem);
+      }
     }
     return response;
   }
