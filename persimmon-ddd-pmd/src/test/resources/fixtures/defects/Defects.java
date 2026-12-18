@@ -32,6 +32,11 @@ final class Defects {
     }
   }
 
+  int unbraced(int amount) {
+    if (amount < 0) return 0;
+    return amount;
+  }
+
   List<String> fine() {
     return List.of();
   }

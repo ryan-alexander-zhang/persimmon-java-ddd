@@ -6,7 +6,7 @@
   <description>
     PMD's own rules that find a defect, or code worth fixing, in any Java service. Rules about taste are left out:
     a record field named as its accessor, guarded logging (SLF4J's {} defers it), serialVersionUID, duplicate
-    literals, literals in conditions. Braces on a one-line if are a team's choice, not here.
+    literals, literals in conditions.
   </description>
 
   <!-- Failures lost or hidden. PMD 7.30 folds AvoidCatchingThrowable and AvoidCatchingNPE into errorprone's
@@ -46,4 +46,8 @@
   <rule ref="category/java/codestyle.xml/UnnecessaryImport"/>
   <rule ref="category/java/codestyle.xml/UnnecessaryFullyQualifiedName"/>
   <rule ref="category/java/design.xml/ClassWithOnlyPrivateConstructorsShouldBeFinal"/>
+
+  <!-- Every if, else, for, while and do takes braces: a second line added under a one-line if runs whatever the
+       condition says. -->
+  <rule ref="category/java/codestyle.xml/ControlStatementBraces"/>
 </ruleset>

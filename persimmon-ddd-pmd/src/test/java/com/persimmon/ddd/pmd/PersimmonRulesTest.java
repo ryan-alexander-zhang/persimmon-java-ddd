@@ -61,8 +61,8 @@ class PersimmonRulesTest {
   @Test
   void everyRuleLoadsOnThePmdAServiceRuns() {
     assertThat(rules("persimmon/pmd/conventions.xml")).isEqualTo(6);
-    assertThat(rules("persimmon/pmd/defects.xml")).isEqualTo(26);
-    assertThat(rules("persimmon/pmd/persimmon-ddd.xml")).isEqualTo(32);
+    assertThat(rules("persimmon/pmd/defects.xml")).isEqualTo(27);
+    assertThat(rules("persimmon/pmd/persimmon-ddd.xml")).isEqualTo(33);
   }
 
   @Test
@@ -102,7 +102,7 @@ class PersimmonRulesTest {
   void theDefectsAreFound() {
     assertThat(run("persimmon/pmd/defects.xml", "defects")).extracting(Found::rule).contains(
         "ExhaustiveSwitchHasDefault", "LiteralsFirstInComparisons", "LooseCoupling", "UnusedPrivateField",
-        "AvoidCatchingGenericException");
+        "AvoidCatchingGenericException", "ControlStatementBraces");
   }
 
   @Test

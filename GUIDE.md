@@ -730,7 +730,8 @@ classpath. A rule that can be said as a dependency, a call or an annotation belo
 - `persimmon/pmd/defects.xml`: PMD's own rules that find a defect, or code worth fixing, in any
   Java service: lost or hidden failures, null and equality slips, a `default` in a switch over every
   constant of an enum (a new status must be a compile-time decision), dead code, needless imports and
-  qualified names, a class that should be `final`. Rules about taste are left out.
+  qualified names, a class that should be `final`, braces on every `if`, `else`, `for`, `while` and
+  `do`. Rules about taste are left out.
 - `persimmon/pmd/persimmon-ddd.xml`: both.
 
 The scaffold runs `maven-pmd-plugin`'s `check` in `mvn verify` over every module's main code, with
