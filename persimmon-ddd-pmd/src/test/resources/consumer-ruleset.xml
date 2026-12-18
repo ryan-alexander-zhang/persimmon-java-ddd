@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What a service's own ruleset does: take persimmon's, drop one, retune one, add its own. -->
+<ruleset name="a service"
+    xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>A service's ruleset over persimmon-ddd's.</description>
+
+  <rule ref="persimmon/pmd/persimmon-ddd.xml">
+    <exclude name="MissingOverride"/>
+    <exclude name="ValueObjectCopiesItsCollections"/>
+  </rule>
+
+  <!-- This service keeps its values in .model packages, and reports them without failing. -->
+  <rule ref="persimmon/pmd/conventions.xml/ValueObjectCopiesItsCollections">
+    <priority>4</priority>
+    <properties>
+      <property name="packagePattern" value="\.model(\.|$)"/>
+    </properties>
+  </rule>
+
+  <!-- A rule of the service's own. -->
+  <rule name="NoSleepInTheModel" language="java" message="The model never sleeps"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <priority>2</priority>
+    <properties>
+      <property name="xpath"><value><![CDATA[
+//MethodCall[@MethodName = 'sleep'][ancestor::CompilationUnit/PackageDeclaration[ends-with(@Name, '.model')]]
+]]></value></property>
+    </properties>
+  </rule>
+</ruleset>

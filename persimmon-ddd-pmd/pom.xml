@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>com.persimmon.ddd</groupId>
+    <artifactId>persimmon-ddd-parent</artifactId>
+    <version>0.2.2-SNAPSHOT</version>
+  </parent>
+
+  <!--
+    PMD rulesets, XML only: a service adds this jar as a dependency of maven-pmd-plugin and names
+    persimmon/pmd/persimmon-ddd.xml (or conventions.xml, defects.xml) from its own ruleset.
+  -->
+  <artifactId>persimmon-ddd-pmd</artifactId>
+  <name>persimmon-ddd-pmd</name>
+  <description>PMD rulesets for a persimmon-ddd service: its conventions, and the Java defects worth failing a build for.</description>
+
+  <properties>
+    <!-- The PMD that maven-pmd-plugin 3.28.0 runs, so the rules are tested on what a service runs. -->
+    <pmd.version>7.17.0</pmd.version>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>net.sourceforge.pmd</groupId>
+      <artifactId>pmd-java</artifactId>
+      <version>${pmd.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

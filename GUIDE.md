@@ -710,6 +710,56 @@ request that wrote the row.
   `boundedContextsShouldDependOnEachOtherOnlyThroughApi("<base package>")`.
 - Real database: a Testcontainers `@Container @ServiceConnection` field; the framework's own
   suites run on PostgreSQL and MySQL this way.
+- Source rules: PMD, by `persimmon-ddd-pmd` (below).
+
+### PMD (persimmon-ddd-pmd)
+
+ArchUnit checks what bytecode shows: who depends on whom, what is called, what is annotated.
+`persimmon-ddd-pmd` checks what only the source shows, as PMD rulesets on maven-pmd-plugin's
+classpath. A rule that can be said as a dependency, a call or an annotation belongs in
+`PersimmonDddRules`, never in both.
+
+- `persimmon/pmd/conventions.xml`, persimmon-ddd's own:
+  `ValueObjectCopiesItsCollections` (a non-private record in a `.domain` or `.api` package copies each
+  collection component), `CommandHandlerCatchesAStoreFailureAndGoesOn` (a command handler that
+  catches `Exception`, `DataAccessException` and the like without throwing: its unit of work would
+  commit, and on PostgreSQL every later write fails), `CommandHandlerCatchesAConflict` (the bus
+  retries a conflict only when it reaches it), `EventListenerSwallowsAFailure` (the outbox would
+  count the event delivered), `ErrorCodeFollowsTheContextKebabForm`, `ControllerAnswersAFailureByHand`
+  (throw a `DomainException`; the web layer writes the problem detail).
+- `persimmon/pmd/defects.xml`: PMD's own rules that find a defect, or code worth fixing, in any
+  Java service: lost or hidden failures, null and equality slips, a `default` in a switch over every
+  constant of an enum (a new status must be a compile-time decision), dead code, needless imports and
+  qualified names, a class that should be `final`. Rules about taste are left out.
+- `persimmon/pmd/persimmon-ddd.xml`: both.
+
+The scaffold runs `maven-pmd-plugin`'s `check` in `mvn verify` over every module's main code, with
+`persimmon-ddd-pmd` as the plugin's dependency, and fails on priority 1-3 (`pmd.failurePriority`).
+Its rules are the project's own `config/pmd/ruleset.xml` (`.mvn/` marks the root it is read from),
+which references persimmon's; change them there, never in a copy:
+
+```xml
+<rule ref="persimmon/pmd/persimmon-ddd.xml">
+  <exclude name="LooseCoupling"/>                       <!-- drop one -->
+  <exclude name="ValueObjectCopiesItsCollections"/>
+</rule>
+<rule ref="persimmon/pmd/conventions.xml/ValueObjectCopiesItsCollections">
+  <priority>4</priority>                                <!-- report, do not fail -->
+  <properties>
+    <property name="packagePattern" value="\.(domain|api|model)(\.|$)"/>
+  </properties>
+</rule>
+<!-- and any rule of PMD's (category/java/...) or of the service's own, XPath or Java -->
+```
+
+Every name a convention rule matches is a property (`handlerTypes`, `caughtTypes`,
+`conflictTypes`, `listenerAnnotations`, `errorCodeTypes`, `codePattern`, `controllerAnnotations`,
+`failureStatuses`, `packagePattern`, `collectionTypes`). One deliberate case takes
+`@SuppressWarnings("PMD.RuleName")` with a comment saying why it is safe, such as a handler catching
+a read on another DataSource. An existing service adds the plugin block and the ruleset file from
+the scaffold; one with many findings may start with maven-pmd-plugin's `excludeFromFailureFile` as
+a baseline and fail on new findings only. The rules are tested on the PMD that maven-pmd-plugin
+3.28.0 runs (7.17.0), and on 7.30.
 
 ## 12. Before production
 

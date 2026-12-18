@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="persimmon-ddd"
+    xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>Every persimmon-ddd rule: its conventions and the defects. A service names this from its own ruleset.</description>
+  <rule ref="persimmon/pmd/conventions.xml"/>
+  <rule ref="persimmon/pmd/defects.xml"/>
+</ruleset>

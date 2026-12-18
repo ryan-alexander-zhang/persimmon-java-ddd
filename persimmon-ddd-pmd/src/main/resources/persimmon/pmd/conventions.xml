@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="persimmon-ddd conventions"
+    xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>
+    persimmon-ddd's own conventions that only the source shows: what happens inside a method, a literal, a record's
+    components. What a dependency, a call or an annotation shows is persimmon-ddd-archunit's. Every type name and
+    pattern a rule matches is a property, so a service changes it from its own ruleset without copying the rule.
+  </description>
+
+  <rule name="ValueObjectCopiesItsCollections" language="java" since="0.2.2"
+      message="A record in a domain or api package keeps a collection it was given: copy it (List.copyOf) in its constructor"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <description>
+      A value object, domain event or api record must not share a mutable collection with whoever made it: a later
+      change to that list would change the value, or an event the outbox already holds. Copy each collection
+      component in the compact constructor. A private record (an invariant checked inside its class) cannot be
+      shared, so it is left alone.
+    </description>
+    <priority>2</priority>
+    <properties>
+      <property name="packagePattern" type="String" value="\.(domain|api)(\.|$)" description="Packages whose records are values"/>
+      <property name="collectionTypes" type="List[String]" value="List,Set,Map,Collection,SortedSet,SortedMap,NavigableSet,NavigableMap" description="Collection component types"/>
+      <property name="xpath"><value><![CDATA[
+//RecordDeclaration[not(@Visibility = 'private')]
+  [ancestor::CompilationUnit/PackageDeclaration[matches(@Name, $packagePattern)]]
+  [RecordComponentList/RecordComponent/ClassType[@SimpleName = $collectionTypes]]
+  [not((.//CompactConstructorDeclaration | .//ConstructorDeclaration)
+       //MethodCall[@MethodName = ('copyOf', 'unmodifiableList', 'unmodifiableSet', 'unmodifiableMap',
+                                  'unmodifiableSortedSet', 'unmodifiableSortedMap', 'unmodifiableCollection')])]
+]]></value></property>
+    </properties>
+    <example><![CDATA[
+public record Basket(List<Line> lines) {
+  public Basket {
+    lines = List.copyOf(lines);
+  }
+}
+]]></example>
+  </rule>
+
+  <rule name="CommandHandlerCatchesAStoreFailureAndGoesOn" language="java" since="0.2.2"
+      message="A command handler catches a store or unexpected failure and goes on: its unit of work commits what came before"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <description>
+      A failure inside a command's transaction must reach the unit of work, which rolls the command back. On
+      PostgreSQL a statement that failed also aborts the transaction, so every write after the catch fails too. Catch
+      it only around a call outside this transaction (another DataSource, an outside call), and say so where it is
+      suppressed.
+    </description>
+    <priority>2</priority>
+    <properties>
+      <property name="handlerTypes" type="List[String]" value="CommandHandler" description="Interfaces a command handler implements"/>
+      <property name="caughtTypes" type="List[String]" value="Exception,RuntimeException,Throwable,Error,DataAccessException,SQLException,PersistenceException,TransactionException" description="Caught types that hide a failed store"/>
+      <property name="xpath"><value><![CDATA[
+//ClassDeclaration[ImplementsList/ClassType[@SimpleName = $handlerTypes]]
+  //CatchClause[CatchParameter//ClassType[@SimpleName = $caughtTypes]][not(.//ThrowStatement)]
+]]></value></property>
+    </properties>
+  </rule>
+
+  <rule name="CommandHandlerCatchesAConflict" language="java" since="0.2.2"
+      message="A command handler catches an optimistic-lock conflict: the bus retries the command only when the conflict reaches it"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <description>
+      The command bus retries a command whose aggregate was changed meanwhile, on a fresh transaction. A handler that
+      catches the conflict commits a stale decision instead. Let it go; turn a conflict that outlasted the retries
+      into a refusal after the bus, in the adapter.
+    </description>
+    <priority>1</priority>
+    <properties>
+      <property name="handlerTypes" type="List[String]" value="CommandHandler" description="Interfaces a command handler implements"/>
+      <property name="conflictTypes" type="List[String]" value="ConcurrencyConflictException,OptimisticLockingFailureException,ObjectOptimisticLockingFailureException,OptimisticLockException" description="Conflict types"/>
+      <property name="xpath"><value><![CDATA[
+//ClassDeclaration[ImplementsList/ClassType[@SimpleName = $handlerTypes]]
+  //CatchClause[CatchParameter//ClassType[@SimpleName = $conflictTypes]]
+]]></value></property>
+    </properties>
+  </rule>
+
+  <rule name="EventListenerSwallowsAFailure" language="java" since="0.2.2"
+      message="An event listener catches a failure and does not throw: the outbox counts the event delivered and never retries it"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <description>
+      Integration events are delivered at least once: a listener that fails is called again. One that swallows its
+      failure loses the event. Throw, or record the failure as a state of your own.
+    </description>
+    <priority>2</priority>
+    <properties>
+      <property name="listenerAnnotations" type="List[String]" value="EventListener,TransactionalEventListener" description="Annotations of an event listener method"/>
+      <property name="xpath"><value><![CDATA[
+//MethodDeclaration[ModifierList/Annotation[@SimpleName = $listenerAnnotations]]
+  //CatchClause[not(.//ThrowStatement)]
+]]></value></property>
+    </properties>
+  </rule>
+
+  <rule name="ErrorCodeFollowsTheContextKebabForm" language="java" since="0.2.2"
+      message="An ErrorCode's code is &lt;context&gt;.&lt;kebab-name&gt;, lower case"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <description>
+      A code is part of the service's contract: callers branch on it. persimmon-ddd's form is the bounded context,
+      a dot, and a kebab-case name, such as ordering.order-not-found.
+    </description>
+    <priority>3</priority>
+    <properties>
+      <property name="errorCodeTypes" type="List[String]" value="ErrorCode" description="Interfaces an error code enum implements"/>
+      <property name="codePattern" type="String" value="^&quot;[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*&quot;$" description="A code literal, quotes included"/>
+      <property name="xpath"><value><![CDATA[
+//EnumDeclaration[ImplementsList/ClassType[@SimpleName = $errorCodeTypes]]
+  /EnumBody/EnumConstant/ArgumentList/*[1][self::StringLiteral][not(matches(@Image, $codePattern))]
+]]></value></property>
+    </properties>
+  </rule>
+
+  <rule name="ControllerAnswersAFailureByHand" language="java" since="0.2.2"
+      message="A controller answers a failure itself: throw a DomainException with an ErrorCode, so the web layer writes the problem detail"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <description>
+      persimmon-ddd-web turns every failure into one problem detail, with its code, request id and Retry-After. A
+      status written by hand has none of them. An endpoint that answers by another's protocol (a provider's webhook)
+      suppresses this where it does.
+    </description>
+    <priority>2</priority>
+    <properties>
+      <property name="controllerAnnotations" type="List[String]" value="RestController,Controller" description="Annotations of a controller"/>
+      <property name="failureStatuses" type="List[String]" value="BAD_REQUEST,UNAUTHORIZED,FORBIDDEN,NOT_FOUND,CONFLICT,GONE,UNPROCESSABLE_ENTITY,UNPROCESSABLE_CONTENT,TOO_MANY_REQUESTS,INTERNAL_SERVER_ERROR,BAD_GATEWAY,SERVICE_UNAVAILABLE,GATEWAY_TIMEOUT" description="HttpStatus constants of a failure"/>
+      <property name="xpath"><value><![CDATA[
+//ClassDeclaration[ModifierList/Annotation[@SimpleName = $controllerAnnotations]]
+  //MethodCall[
+    @MethodName = ('badRequest', 'notFound', 'unprocessableEntity', 'internalServerError', 'forStatus',
+                   'forStatusAndDetail', 'sendError')
+    or (@MethodName = 'status' and ArgumentList//FieldAccess[@Name = $failureStatuses])
+  ]
+]]></value></property>
+    </properties>
+  </rule>
+</ruleset>

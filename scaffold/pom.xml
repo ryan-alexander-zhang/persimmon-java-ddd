@@ -36,6 +36,9 @@
     <java.version>21</java.version>
     <persimmon-ddd.version>0.2.2-SNAPSHOT</persimmon-ddd.version>
     <mybatis-plus.version>3.5.19</mybatis-plus.version>
+    <maven-pmd-plugin.version>3.28.0</maven-pmd-plugin.version>
+    <!-- Priorities 1-3 fail the build; a rule this service sets to 4 or 5 is reported only. -->
+    <pmd.failurePriority>3</pmd.failurePriority>
   </properties>
 
   <!-- persimmon-ddd is on GitHub Packages, which needs a GitHub token even to read: a server with
@@ -68,4 +71,36 @@
       </dependency>
     </dependencies>
   </dependencyManagement>
+
+  <build>
+    <plugins>
+      <!-- PMD on every module's main code, by config/pmd/ruleset.xml: persimmon-ddd's rules and this service's. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-pmd-plugin</artifactId>
+        <version>${maven-pmd-plugin.version}</version>
+        <configuration>
+          <rulesets>
+            <ruleset>${maven.multiModuleProjectDirectory}/config/pmd/ruleset.xml</ruleset>
+          </rulesets>
+          <printFailingErrors>true</printFailingErrors>
+          <linkXRef>false</linkXRef>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>check</goal>
+            </goals>
+          </execution>
+        </executions>
+        <dependencies>
+          <dependency>
+            <groupId>com.persimmon.ddd</groupId>
+            <artifactId>persimmon-ddd-pmd</artifactId>
+            <version>${persimmon-ddd.version}</version>
+          </dependency>
+        </dependencies>
+      </plugin>
+    </plugins>
+  </build>
 </project>

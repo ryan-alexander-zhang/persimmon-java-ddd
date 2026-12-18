@@ -133,6 +133,10 @@ is guarded: list each service under `persimmon.ddd.calling-services.services.<na
 context stays the context's own check. Another service calls this one through a client built on
 `persimmon-ddd-client` (GUIDE, "Calling a persimmon-ddd service").
 
+**PMD.** `mvn verify` runs PMD (`config/pmd/ruleset.xml`, over persimmon-ddd's rules) and fails on
+any finding. Fix the code; for a deliberate case put `@SuppressWarnings("PMD.RuleName")` on it with
+a comment saying why it is safe; change a rule for the whole service only in `config/pmd/ruleset.xml`.
+
 ## Running
 
 ```

@@ -9,7 +9,7 @@ import com.persimmon.ddd.core.annotation.Identity;
 import java.util.List;
 
 @AggregateRoot
-public class Order extends AbstractAggregateRoot<OrderId> {
+public final class Order extends AbstractAggregateRoot<OrderId> {
   private static final Transitions<OrderStatus> TRANSITIONS =
       Transitions.<OrderStatus>of()
           .allow(OrderStatus.PLACED, OrderStatus.CONFIRMED, OrderingErrorCode.ORDER_NOT_CONFIRMABLE)

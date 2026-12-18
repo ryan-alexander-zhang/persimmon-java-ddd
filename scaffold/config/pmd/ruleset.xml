@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  This service's PMD rules. The build fails on any finding (mvn verify). They start as persimmon-ddd's
+  (persimmon-ddd-pmd: persimmon/pmd/conventions.xml and persimmon/pmd/defects.xml); change them here, never in a
+  copy of persimmon's.
+
+  - Drop a rule:      <exclude name="RuleName"/> inside the persimmon reference below.
+  - Retune one:       exclude it below, then reference it alone with its own <priority> or <properties>; a priority
+                      of 4 or 5 reports it without failing the build (pmd.failurePriority is 3).
+  - One deliberate case: @SuppressWarnings("PMD.RuleName") on it, with a comment saying why it is safe.
+  - Add a rule:       reference one of PMD's (category/java/<category>.xml/<RuleName>), or write one below.
+-->
+<ruleset name="example-app"
+    xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>example-app's PMD rules: persimmon-ddd's, and what this service decides beside them.</description>
+
+  <rule ref="persimmon/pmd/persimmon-ddd.xml">
+    <!-- <exclude name="LooseCoupling"/> -->
+  </rule>
+
+  <!--
+  Retuning one of persimmon's rules, here its value packages, reported but not failing:
+  <rule ref="persimmon/pmd/conventions.xml/ValueObjectCopiesItsCollections">
+    <priority>4</priority>
+    <properties>
+      <property name="packagePattern" value="\.(domain|api|model)(\.|$)"/>
+    </properties>
+  </rule>
+
+  A rule of this service's own:
+  <rule name="NoThreadSleepInHandlers" language="java" message="A handler never sleeps: schedule a command instead"
+      class="net.sourceforge.pmd.lang.rule.xpath.XPathRule">
+    <priority>2</priority>
+    <properties>
+      <property name="xpath"><value><![CDATA[
+//ClassDeclaration[ImplementsList/ClassType[@SimpleName = 'CommandHandler']]//MethodCall[@MethodName = 'sleep']
+]]></value></property>
+    </properties>
+  </rule>
+  -->
+</ruleset>
