@@ -57,11 +57,24 @@
       <artifactId>spring-boot</artifactId>
       <scope>provided</scope>
     </dependency>
+    <!-- The client's own transport: Apache HttpClient, its automatic retries turned off. The calling service has it. -->
+    <dependency>
+      <groupId>org.apache.httpcomponents.client5</groupId>
+      <artifactId>httpclient5</artifactId>
+      <scope>provided</scope>
+    </dependency>
+    <!-- HttpClientSettings: the calling service's spring.http.clients settings, applied to the client's own factory. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-http-client</artifactId>
+      <scope>provided</scope>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
+
     <!-- The JSON of a Boot 4 calling service, which reads the answers and the problem documents. -->
     <dependency>
       <groupId>tools.jackson.core</groupId>

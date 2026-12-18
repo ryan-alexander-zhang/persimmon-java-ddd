@@ -394,8 +394,8 @@ properties class:
 @ConditionalOnProperty("acme.sales-credit.client.base-url")
 public class SalesCreditClientAutoConfiguration {
   @Bean @ConditionalOnMissingBean
-  SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder) {
-    return new SalesCreditClient(ContextClient.bind(environment, "acme.sales-credit.client", builder,
+  SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder, HttpClientSettings settings) {
+    return new SalesCreditClient(ContextClient.bind(environment, "acme.sales-credit.client", builder, settings,
         SalesCreditRefusedException::new, SalesCreditUnavailableException::new));
   }
 }
@@ -403,7 +403,13 @@ public class SalesCreditClientAutoConfiguration {
 
 `bind` reads `<prefix>.base-url` and `<prefix>.credential`; either blank stops the start. The client
 builds on the caller's `RestClient.Builder`, so the trace continues, and sends
-`Authorization: Bearer <credential>` on every call. A call is
+`Authorization: Bearer <credential>` on every call. It replaces the builder's request factory with an
+Apache HttpClient over a pooled connection manager, built by Spring Boot's
+`ClientHttpRequestFactoryBuilder.httpComponents()` from the caller's `HttpClientSettings` (Boot's bean
+from `spring.http.clients.*`: timeouts, redirects, SSL bundle; `HttpClientSettings.defaults()`
+without it), with Apache's automatic retries turned off. The calling service has `httpclient5` on its classpath. Left on, they resend a 429 or 503 after
+waiting its `Retry-After`, and any call but a POST whose answer was lost; off, every call reaches the
+service at most once. A call is
 `client.call(operation, method, path, uriVariables...)`, then `acting(header, value)` and
 `query(name, value)` (a null or blank value sends nothing; values are encoded as URI variables),
 `body(...)`, and `answer(Type.class)` or `send()`. A 2xx is the answer. Any other status is read as a

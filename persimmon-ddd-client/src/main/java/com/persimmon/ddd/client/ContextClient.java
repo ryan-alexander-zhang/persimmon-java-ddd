@@ -8,7 +8,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
@@ -22,7 +25,11 @@ import org.springframework.web.util.UriComponentsBuilder;
  * The HTTP half of a context's client: every call goes to one persimmon-ddd-web service with the calling service's
  * bearer credential. A 2xx is the answer; any other answer is read as a problem document into the context client's
  * {@link RefusedException} or, for a 5xx, its {@link UnavailableException}; no answer at all is unavailable too.
- * Nothing is retried.
+ * Nothing is retried, by the core or under it: whatever request factory the calling service's builder has, a call
+ * goes over an Apache HttpClient with a pooled connection manager that the client builds for itself with its own
+ * automatic retries turned off (left on, it resends a 429 or 503 after waiting its Retry-After, and any call but a
+ * POST whose answer was lost), and with the calling service's {@code spring.http.clients} settings (timeouts,
+ * redirects, SSL bundle).
  *
  * <p>A context client wraps one, built in its auto-configuration with {@link #bind}:
  *
@@ -31,8 +38,8 @@ import org.springframework.web.util.UriComponentsBuilder;
  * @ConditionalOnProperty("acme.sales-credit.client.base-url")
  * public class SalesCreditClientAutoConfiguration {
  *   @Bean @ConditionalOnMissingBean
- *   SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder) {
- *     return new SalesCreditClient(ContextClient.bind(environment, "acme.sales-credit.client", builder,
+ *   SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder, HttpClientSettings settings) {
+ *     return new SalesCreditClient(ContextClient.bind(environment, "acme.sales-credit.client", builder, settings,
  *         SalesCreditRefusedException::new, SalesCreditUnavailableException::new));
  *   }
  * }
@@ -56,15 +63,19 @@ public final class ContextClient {
       Environment environment,
       String prefix,
       RestClient.Builder builder,
+      HttpClientSettings settings,
       Function<Failure, ? extends RefusedException> refused,
       Function<Failure, ? extends UnavailableException> unavailable) {
     Binder binder = Binder.get(environment);
-    return new ContextClient(
-        builder, required(binder, prefix + ".base-url"), required(binder, prefix + ".credential"), refused, unavailable);
+    return new ContextClient(builder, settings, required(binder, prefix + ".base-url"),
+        required(binder, prefix + ".credential"), refused, unavailable);
   }
 
   /**
-   * @param builder the calling service's own builder, cloned, so that its trace continues into the service called
+   * @param builder the calling service's own builder, cloned, so that its trace continues into the service called; its
+   *     request factory is replaced by one that resends nothing
+   * @param settings the calling service's HTTP client settings, Boot's {@code HttpClientSettings} bean, or
+   *     {@link HttpClientSettings#defaults()}
    * @param baseUrl the service's address; a trailing "/" is dropped
    * @param credential the calling service's own credential, sent as {@code Authorization: Bearer} on every call
    * @param refused the context client's refusal, made from the failure
@@ -72,13 +83,16 @@ public final class ContextClient {
    */
   public ContextClient(
       RestClient.Builder builder,
+      HttpClientSettings settings,
       String baseUrl,
       String credential,
       Function<Failure, ? extends RefusedException> refused,
       Function<Failure, ? extends UnavailableException> unavailable) {
     if (baseUrl == null || baseUrl.isBlank()) throw new IllegalArgumentException("baseUrl is required");
     if (credential == null || credential.isBlank()) throw new IllegalArgumentException("credential is required");
-    this.client = builder.clone().build();
+    this.client = builder.clone().requestFactory(ClientHttpRequestFactoryBuilder.httpComponents()
+        .withHttpClientCustomizer(HttpClientBuilder::disableAutomaticRetries)
+        .build(settings)).build();
     this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
     this.credential = credential;
     this.refused = refused;

@@ -14,9 +14,12 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
+import org.springframework.boot.http.client.HttpClientSettings;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -82,7 +85,7 @@ class ContextClientTest {
   }
 
   ContextClient client(String baseUrl) {
-    return new ContextClient(RestClient.builder(), baseUrl, "s3cret", OrderingRefused::new, OrderingUnavailable::new);
+    return new ContextClient(RestClient.builder(), HttpClientSettings.defaults(), baseUrl, "s3cret", OrderingRefused::new, OrderingUnavailable::new);
   }
 
   ContextClientException failureOf(String fixture) throws IOException {
@@ -198,13 +201,100 @@ class ContextClientTest {
     assertThat(uri.get()).isEqualTo("/orders/o-1");
   }
 
+  /** The builder of a calling service with httpclient5, the factory Boot picks then, which resends on its own. */
+  static RestClient.Builder underHttpComponents() {
+    return RestClient.builder().requestFactory(ClientHttpRequestFactoryBuilder.httpComponents().build());
+  }
+
+  final AtomicInteger received = new AtomicInteger();
+
+  ServerSocket dropping;
+
+  @AfterEach
+  void stopDropping() throws IOException {
+    if (dropping != null) dropping.close();
+  }
+
+  /**
+   * Counts every request; answers with the status and Retry-After given, or, when the status is 0, stays up and closes
+   * every connection unanswered once its request arrived: the answer is lost; -1 resets the connection instead.
+   */
+  String count(int status) throws IOException {
+    if (status <= 0) {
+      dropping = new ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress());
+      ServerSocket socket = dropping;
+      Thread dropper = new Thread(() -> {
+        while (!socket.isClosed()) {
+          try (var connection = socket.accept()) {
+            connection.getInputStream().read(new byte[8192]);
+            received.incrementAndGet();
+            if (status < 0) connection.setSoLinger(true, 0); // closing resets the connection
+          } catch (IOException closed) {
+            return;
+          }
+        }
+      });
+      dropper.setDaemon(true);
+      dropper.start();
+      return "http://127.0.0.1:" + socket.getLocalPort() + "/";
+    }
+    server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      received.incrementAndGet();
+      exchange.getRequestBody().readAllBytes();
+      exchange.getResponseHeaders().set("Retry-After", "1");
+      exchange.sendResponseHeaders(status, -1);
+      exchange.close();
+    });
+    server.start();
+    return "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+  }
+
+  @Test
+  void nothingIsResentWhateverFactoryTheCallingServiceHas() throws IOException {
+    for (int status : new int[] {503, 429, 0, -1}) {
+      for (HttpMethod method : new HttpMethod[] {HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE, HttpMethod.GET}) {
+        received.set(0);
+        ContextClient client = new ContextClient(underHttpComponents(), HttpClientSettings.defaults(), count(status),
+            "s3cret", OrderingRefused::new, OrderingUnavailable::new);
+        var call = client.call("anything", method, "/orders/o-1");
+        if (method == HttpMethod.POST || method == HttpMethod.PUT) call.body(Map.of("note", "x"));
+        assertThatThrownBy(call::send).isInstanceOf(ContextClientException.class);
+        assertThat(received).as("%s answered %d", method, status).hasValue(1);
+        if (server != null) server.stop(0);
+        if (dropping != null) dropping.close();
+      }
+    }
+  }
+
+  @Test
+  void theCallingServicesReadTimeoutHolds() throws IOException {
+    server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext("/", exchange -> {
+      try {
+        Thread.sleep(3000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      exchange.close();
+    });
+    server.start();
+    ContextClient client = new ContextClient(underHttpComponents(),
+        HttpClientSettings.defaults().withReadTimeout(Duration.ofMillis(300)),
+        "http://127.0.0.1:" + server.getAddress().getPort(), "s3cret", OrderingRefused::new, OrderingUnavailable::new);
+    long started = System.nanoTime();
+    assertThatThrownBy(() -> client.call("slow", HttpMethod.GET, "/orders/o-1").send())
+        .isInstanceOf(OrderingUnavailable.class);
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+  }
+
   @Test
   void bindReadsTheAddressAndCredentialUnderThePrefix() throws IOException {
     String baseUrl = serve(204, Map.of(), "");
     var environment = new MockEnvironment()
         .withProperty("acme.ordering.client.base-url", baseUrl)
         .withProperty("acme.ordering.client.credential", "bound");
-    ContextClient client = ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(),
+    ContextClient client = ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
         OrderingRefused::new, OrderingUnavailable::new);
     client.call("cancelOrder", HttpMethod.DELETE, "/orders/o-1").send();
     assertThat(headers.get()).containsEntry("Authorization", List.of("Bearer bound"));
@@ -213,7 +303,7 @@ class ContextClientTest {
   @Test
   void bindRefusesAMissingCredential() {
     var environment = new MockEnvironment().withProperty("acme.ordering.client.base-url", "http://localhost");
-    assertThatThrownBy(() -> ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(),
+    assertThatThrownBy(() -> ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
             OrderingRefused::new, OrderingUnavailable::new))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("acme.ordering.client.credential is required");
@@ -223,7 +313,7 @@ class ContextClientTest {
   static class OrderingClientConfiguration {
     @Bean
     ContextClient orderingClient(Environment environment) {
-      return ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(),
+      return ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
           OrderingRefused::new, OrderingUnavailable::new);
     }
   }
