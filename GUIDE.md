@@ -597,6 +597,11 @@ persimmon.ddd.tenancy:
   trust-header: true                # only behind a gateway that owns X-Tenant-Id; else declare a TenantResolver bean
 ```
 
+`exclude-paths` (default `/actuator/**`) lists paths served without a tenant, in Spring MVC's
+pattern syntax (`PathPatternParser`, as `persimmon.ddd.idempotency.paths`): `**` only as the last
+segment, so a pattern such as `/api/**/health` stops the start. A path with `;`, `..` or an encoded
+separator is never excluded.
+
 `TenantContext.effective()` is the request's tenant; outbox rows carry it and listeners run under
 it; `TenantContextTaskDecorator` carries it across `@Async`. The guard refuses a table nobody
 decided about, so a new table is a decision, not an accident.

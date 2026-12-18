@@ -11,8 +11,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import org.slf4j.MDC;
-import org.springframework.util.AntPathMatcher;
+import org.springframework.http.server.PathContainer;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 /** Binds the resolved tenant to the thread and the MDC for the request; 400 when there is none. */
 public class TenantResolutionFilter extends OncePerRequestFilter {
@@ -20,13 +22,13 @@ public class TenantResolutionFilter extends OncePerRequestFilter {
 
   private final TenantResolver resolver;
   private final TenancyProperties.MissingTenant missing;
-  private final List<String> excludePaths;
-  private final AntPathMatcher matcher = new AntPathMatcher();
+  private final List<PathPattern> excludePaths;
 
   public TenantResolutionFilter(TenantResolver resolver, TenancyProperties.MissingTenant missing, List<String> excludePaths) {
     this.resolver = resolver;
     this.missing = missing;
-    this.excludePaths = List.copyOf(excludePaths);
+    // Parsed once, so a pattern PathPatternParser refuses (such as ** before the last segment) stops the start.
+    this.excludePaths = excludePaths.stream().map(PathPatternParser.defaultInstance::parse).toList();
   }
 
   /** Only a plain path is excluded; path parameters or encoded separators could be a bypass. */
@@ -37,7 +39,8 @@ public class TenantResolutionFilter extends OncePerRequestFilter {
     if (path.contains(";") || path.contains("..") || lower.contains("%2") || lower.contains("%5c")) {
       return false;
     }
-    return excludePaths.stream().anyMatch(pattern -> matcher.match(pattern, path));
+    PathContainer parsed = PathContainer.parsePath(path);
+    return excludePaths.stream().anyMatch(pattern -> pattern.matches(parsed));
   }
 
   @Override
