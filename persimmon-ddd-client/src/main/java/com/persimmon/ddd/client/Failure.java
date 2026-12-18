@@ -17,6 +17,10 @@ import java.util.Map;
  * @param problem every member of the problem document; empty where the answer was not one
  * @param retryAfter the answer's Retry-After in whole seconds; null where it sent none
  * @param cause why no answer came; null where one did
+ * @param attempts the attempts made, the last one's answer or its absence being this failure
+ * @param outcomeUnknown for a write, whether it may have taken effect: an attempt was sent with no answer, or answered
+ *     a 5xx other than 503, or 409 {@code idempotency.in-progress} or {@code idempotency.result-unknown}; false for a
+ *     read
  */
 public record Failure(
     String operation,
@@ -26,7 +30,9 @@ public record Failure(
     List<FieldError> errors,
     Map<String, Object> problem,
     Duration retryAfter,
-    Throwable cause) {
+    Throwable cause,
+    int attempts,
+    boolean outcomeUnknown) {
   public Failure {
     errors = errors == null ? List.of() : List.copyOf(errors);
     // Not Map.copyOf: a problem member may be JSON null.

@@ -4,8 +4,9 @@ import java.time.Duration;
 import java.util.Optional;
 
 /**
- * The service could not answer (any 5xx) or no answer came at all. Whether the call took effect is not known, and
- * nothing was retried: what to do next is the caller's.
+ * The service could not answer (a 5xx, or 409 {@code idempotency.in-progress} or {@code idempotency.result-unknown})
+ * or no answer came at all, after the attempts the client's retry rules allowed. {@link #outcomeUnknown()} says
+ * whether a write may have taken effect; {@link #retryAfter()} is the last Retry-After sent.
  */
 public class UnavailableException extends ContextClientException {
   private final Duration retryAfter;

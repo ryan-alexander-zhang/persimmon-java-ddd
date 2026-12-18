@@ -384,39 +384,71 @@ What a service may do inside a context stays that context's rule.
 
 ### Calling a persimmon-ddd service (persimmon-ddd-client)
 
-`persimmon-ddd-client` is for the calling side, a Spring Boot 4 / Java 17 service; it has no
-parent and ships nothing to the caller (every Spring dependency provided). A context's client is
-the context's own class over one `ContextClient`, with an auto-configuration of a few lines and no
-properties class:
+`persimmon-ddd-client` is for the calling side, a Spring Boot 4 / Java 17 service with `httpclient5`
+on its classpath; it has no parent and ships nothing to the caller (every dependency provided). A
+context's client is the context's own class over one `ContextClient`, with an auto-configuration of
+a few lines and no properties class. It is the one layer that retries (ADR-139): the calling service
+does not wrap it in another retry.
 
 ```java
 @AutoConfiguration(afterName = "org.springframework.boot.restclient.autoconfigure.RestClientAutoConfiguration")
 @ConditionalOnProperty("acme.sales-credit.client.base-url")
 public class SalesCreditClientAutoConfiguration {
   @Bean @ConditionalOnMissingBean
-  SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder, HttpClientSettings settings) {
+  SalesCreditClient salesCreditClient(Environment environment, RestClient.Builder builder,
+      HttpClientSettings settings, ObjectProvider<SslBundles> bundles, ObjectProvider<MeterRegistry> registry) {
     return new SalesCreditClient(ContextClient.bind(environment, "acme.sales-credit.client", builder, settings,
+        bundles.getIfAvailable(), registry.getIfAvailable(),
+        ClientDefaults.none().withReadTimeout(Duration.ofSeconds(75)).withDeadline(Duration.ofSeconds(80)),
         SalesCreditRefusedException::new, SalesCreditUnavailableException::new));
   }
 }
 ```
 
-`bind` reads `<prefix>.base-url` and `<prefix>.credential`; either blank stops the start. The client
-builds on the caller's `RestClient.Builder`, so the trace continues, and sends
-`Authorization: Bearer <credential>` on every call. It replaces the builder's request factory with an
-Apache HttpClient over a pooled connection manager, built by Spring Boot's
-`ClientHttpRequestFactoryBuilder.httpComponents()` from the caller's `HttpClientSettings` (Boot's bean
-from `spring.http.clients.*`: timeouts, redirects, SSL bundle; `HttpClientSettings.defaults()`
-without it), with Apache's automatic retries turned off. The calling service has `httpclient5` on its classpath. Left on, they resend a 429 or 503 after
-waiting its `Retry-After`, and any call but a POST whose answer was lost; off, every call reaches the
-service at most once. A call is
-`client.call(operation, method, path, uriVariables...)`, then `acting(header, value)` and
+The context client implements `AutoCloseable` and closes its `ContextClient`, so the bean closes the
+pool. `bind` reads `<prefix>.base-url` and `<prefix>.credential` (or, where the prefix names
+neither, the pair under `ClientDefaults.sharedPrefix`); a missing one stops the start. The client
+keeps the caller's `RestClient.Builder` for its interceptors, observation and converters, sends
+`Authorization: Bearer <credential>`, and replaces the request factory with an Apache HttpClient
+and pool of its own, Apache's automatic retries off: TLS from `<prefix>.ssl-bundle`, else the bundle
+`spring.http.clients` names, else the JVM's; the JVM's proxy properties honored; the pool's use
+published under the prefix's name where a `MeterRegistry` is given.
+
+| Setting | Core default | |
+|---|---|---|
+| `connect-timeout` / `read-timeout` | 2s / 5s | per attempt, cut to what remains of the deadline |
+| `deadline` | 15s | no attempt starts past it; a call may outlast it by one attempt |
+| `max-attempts` | 3 | |
+| `initial-backoff` / `max-backoff` | 100ms / 2s | wait before attempt n+1: random up to min(max, initial × 2ⁿ⁻¹), or the Retry-After sent |
+| `connection-acquire-timeout` | 2s | a wait for a pooled connection past it is not retried |
+| `max-connections` / `idle-timeout` / `connection-ttl` | 50 / 30s / 5m | the pool's, never per call |
+
+Each value comes from the core's default, replaced by `<sharedPrefix>.*`, the context client's
+`ClientDefaults`, `<prefix>.*`, and, for the first seven, `client.with(CallOptions...)`, a copy over
+the same pool. A value out of range (max-attempts below 1, a duration or max-connections not above
+zero, initial-backoff above max-backoff) stops the start, or is refused by `with`.
+
+A call is `client.call(operation, method, path, uriVariables...)`, then `acting(header, value)`,
 `query(name, value)` (a null or blank value sends nothing; values are encoded as URI variables),
-`body(...)`, and `answer(Type.class)` or `send()`. A 2xx is the answer. Any other status is read as a
-problem detail into the context's `RefusedException` (non-5xx) or `UnavailableException` (5xx, or no
-answer: status 0), each keeping `status()`, `code()`, `detail()`, `errors()` and every member in
-`problem()`; `UnavailableException.retryAfter()` reads `Retry-After`. Nothing is retried by the
-core. Its reading is tested against problem details recorded from persimmon-ddd-web itself.
+`body(...)`, `read()` for a POST that changes nothing, `keyed()` for a write whose service keys it
+(persimmon-ddd-idempotency covers its path), `idempotencyKey(key)` for the call's own key, and
+`answer(Type.class)` or `send()`. Every write sends an `Idempotency-Key`, the same on each attempt.
+
+- An attempt that never reached the service (refused, unknown host, connect timeout, TLS handshake)
+  is retried for any call.
+- A read (GET, or `read()`) is also retried when sent with no answer and on 408, 500, 502, 503.
+- A `keyed()` write is also retried when sent with no answer and on 502, 503 and 409
+  `idempotency.in-progress`, never on 500. An unmarked write is never retried once sent.
+- Nothing else: not 429 (a context's refusal; its `Retry-After` is the caller's), not 504, not a
+  full pool. A retry is made only when the deadline still holds its wait and a full read timeout.
+
+After the last attempt a 2xx is the answer; any 4xx but 409 `idempotency.in-progress` and
+`.result-unknown` is the context's `RefusedException`, anything else its `UnavailableException`
+(status 0 for no answer). Both keep `status()`, `code()`, `detail()`, `errors()`, every member in
+`problem()`, `retryAfter()`, `attempts()` and, for a write, `outcomeUnknown()`: an attempt was sent
+with no answer, or answered a 5xx other than 503, or 409 `idempotency.in-progress` or
+`.result-unknown`. Its reading is tested against problem details recorded from persimmon-ddd-web
+itself.
 
 ### What each answer tells a caller
 

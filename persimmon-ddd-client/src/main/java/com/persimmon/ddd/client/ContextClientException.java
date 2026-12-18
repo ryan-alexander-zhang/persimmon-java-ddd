@@ -20,8 +20,9 @@ public abstract class ContextClientException extends RuntimeException {
   @Override
   public String getMessage() {
     String name = getClass().getSimpleName() + ": " + failure.operation();
-    if (failure.status() == 0) return name + " got no answer";
-    return name + " answered " + failure.status() + (failure.code() == null ? "" : " " + failure.code());
+    String attempts = failure.attempts() > 1 ? " after " + failure.attempts() + " attempts" : "";
+    if (failure.status() == 0) return name + " got no answer" + attempts;
+    return name + " answered " + failure.status() + (failure.code() == null ? "" : " " + failure.code()) + attempts;
   }
 
   @Override
@@ -48,6 +49,19 @@ public abstract class ContextClientException extends RuntimeException {
 
   public List<FieldError> errors() {
     return failure.errors();
+  }
+
+  /** The attempts made. */
+  public int attempts() {
+    return failure.attempts();
+  }
+
+  /**
+   * Whether a write may have taken effect: read its outcome before sending it again, under a new key above all. Always
+   * false for a read and for a refusal.
+   */
+  public boolean outcomeUnknown() {
+    return failure.outcomeUnknown();
   }
 
   /** Every member of the problem document, for those a context adds beside these. */

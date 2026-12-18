@@ -85,7 +85,9 @@ class ContextClientTest {
   }
 
   ContextClient client(String baseUrl) {
-    return new ContextClient(RestClient.builder(), HttpClientSettings.defaults(), baseUrl, "s3cret", OrderingRefused::new, OrderingUnavailable::new);
+    // One attempt: these tests read one answer; ContextClientRetryTest covers the retries.
+    return new ContextClient(RestClient.builder(), HttpClientSettings.defaults(), baseUrl, "s3cret",
+        OrderingRefused::new, OrderingUnavailable::new).with(CallOptions.none().withMaxAttempts(1));
   }
 
   ContextClientException failureOf(String fixture) throws IOException {
@@ -255,8 +257,9 @@ class ContextClientTest {
     for (int status : new int[] {503, 429, 0, -1}) {
       for (HttpMethod method : new HttpMethod[] {HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE, HttpMethod.GET}) {
         received.set(0);
+        // One attempt of the core's own, so what is counted is the transport's resends alone.
         ContextClient client = new ContextClient(underHttpComponents(), HttpClientSettings.defaults(), count(status),
-            "s3cret", OrderingRefused::new, OrderingUnavailable::new);
+            "s3cret", OrderingRefused::new, OrderingUnavailable::new).with(CallOptions.none().withMaxAttempts(1));
         var call = client.call("anything", method, "/orders/o-1");
         if (method == HttpMethod.POST || method == HttpMethod.PUT) call.body(Map.of("note", "x"));
         assertThatThrownBy(call::send).isInstanceOf(ContextClientException.class);
@@ -268,7 +271,7 @@ class ContextClientTest {
   }
 
   @Test
-  void theCallingServicesReadTimeoutHolds() throws IOException {
+  void theClientsReadTimeoutHolds() throws IOException {
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext("/", exchange -> {
       try {
@@ -279,9 +282,9 @@ class ContextClientTest {
       exchange.close();
     });
     server.start();
-    ContextClient client = new ContextClient(underHttpComponents(),
-        HttpClientSettings.defaults().withReadTimeout(Duration.ofMillis(300)),
-        "http://127.0.0.1:" + server.getAddress().getPort(), "s3cret", OrderingRefused::new, OrderingUnavailable::new);
+    ContextClient client = new ContextClient(underHttpComponents(), HttpClientSettings.defaults(),
+        "http://127.0.0.1:" + server.getAddress().getPort(), "s3cret", OrderingRefused::new, OrderingUnavailable::new)
+        .with(CallOptions.none().withReadTimeout(Duration.ofMillis(300)).withMaxAttempts(1));
     long started = System.nanoTime();
     assertThatThrownBy(() -> client.call("slow", HttpMethod.GET, "/orders/o-1").send())
         .isInstanceOf(OrderingUnavailable.class);
@@ -295,6 +298,7 @@ class ContextClientTest {
         .withProperty("acme.ordering.client.base-url", baseUrl)
         .withProperty("acme.ordering.client.credential", "bound");
     ContextClient client = ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
+        null, null, ClientDefaults.none(),
         OrderingRefused::new, OrderingUnavailable::new);
     client.call("cancelOrder", HttpMethod.DELETE, "/orders/o-1").send();
     assertThat(headers.get()).containsEntry("Authorization", List.of("Bearer bound"));
@@ -304,6 +308,7 @@ class ContextClientTest {
   void bindRefusesAMissingCredential() {
     var environment = new MockEnvironment().withProperty("acme.ordering.client.base-url", "http://localhost");
     assertThatThrownBy(() -> ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
+        null, null, ClientDefaults.none(),
             OrderingRefused::new, OrderingUnavailable::new))
         .isInstanceOf(IllegalStateException.class)
         .hasMessage("acme.ordering.client.credential is required");
@@ -314,6 +319,7 @@ class ContextClientTest {
     @Bean
     ContextClient orderingClient(Environment environment) {
       return ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
+        null, null, ClientDefaults.none(),
           OrderingRefused::new, OrderingUnavailable::new);
     }
   }
