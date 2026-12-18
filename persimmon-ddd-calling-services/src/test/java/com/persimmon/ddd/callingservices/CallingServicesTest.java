@@ -78,6 +78,13 @@ class CallingServicesTest {
   }
 
   @Test
+  void theCallingServiceIsTheRequestsPrincipal() throws IOException, InterruptedException {
+    var response = get("/creators/c-1/principal", "Authorization", "Bearer legacy-secret");
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(response.body()).isEqualTo("legacy-backend");
+  }
+
+  @Test
   void aCallWithNoCredentialIsUnauthenticated() throws Exception {
     var response = get("/creators/c-1/invoices");
     assertThat(response.statusCode()).isEqualTo(401);

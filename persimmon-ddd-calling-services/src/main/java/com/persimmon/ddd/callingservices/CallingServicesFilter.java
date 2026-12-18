@@ -9,8 +9,10 @@ import com.persimmon.ddd.web.Problems;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.security.Principal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -127,7 +129,21 @@ public class CallingServicesFilter extends OncePerRequestFilter {
       if (value != null && !value.isBlank()) acting.put(header, value);
     }
     request.setAttribute(CallingService.ATTRIBUTE, new CallingService(service.name(), acting));
-    chain.doFilter(request, response);
+    chain.doFilter(asPrincipal(request, service.name()), response);
+  }
+
+  /**
+   * The request with the calling service as its principal, so persimmon-ddd-idempotency scopes a key by the service
+   * that sent it: two services sending one key are two claims.
+   */
+  private static HttpServletRequest asPrincipal(HttpServletRequest request, String service) {
+    Principal principal = () -> service;
+    return new HttpServletRequestWrapper(request) {
+      @Override
+      public Principal getUserPrincipal() {
+        return principal;
+      }
+    };
   }
 
   /** The service whose credential the call carries; every one compared, none shortening the rest. */

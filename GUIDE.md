@@ -380,7 +380,10 @@ credential stop the start.
 A controller takes a `CallingService` parameter, or code that has the request calls
 `CallingService.of(request)`: the service's `name()` and `acting(header)`, empty for an absent or
 blank acting header. With no service bound (an unguarded context, an exempt path) both answer 401.
-What a service may do inside a context stays that context's rule.
+What a service may do inside a context stays that context's rule. The calling service is also the
+request's principal (`getUserPrincipal()`), so persimmon-ddd-idempotency scopes a key by the service
+that sent it: two services sending one key are two claims. Adding the module re-keys every keyed
+call from another service, so a retry of a call made before the change runs again.
 
 ### Calling a persimmon-ddd service (persimmon-ddd-client)
 

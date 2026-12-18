@@ -15,6 +15,12 @@ public class BillingController {
     return caller.name();
   }
 
+  /** The request's principal, as persimmon-ddd-idempotency reads it. */
+  @GetMapping("/creators/c-1/principal")
+  public String principal(java.security.Principal principal) {
+    return principal.getName();
+  }
+
   /** Authenticated otherwise, as a provider's signed notice is; listed as exempt. */
   @PostMapping("/billing-webhook")
   public String webhook() {
