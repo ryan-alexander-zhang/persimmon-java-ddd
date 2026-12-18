@@ -206,7 +206,6 @@ public final class ContextClient implements AutoCloseable {
     private final HttpMethod method;
     private final String path;
     private final Object[] uriVariables;
-    // Not HttpHeaders: its API differs between Spring 6 and 7, and the core runs on both.
     private final Map<String, String> acting = new LinkedHashMap<>();
     private final List<String> queryNames = new ArrayList<>();
     private final List<Object> queryValues = new ArrayList<>();
@@ -299,6 +298,7 @@ public final class ContextClient implements AutoCloseable {
       String sentKey = reads ? null : key != null ? key : UUID.randomUUID().toString();
       long deadline = System.nanoTime() + settings.deadline().toNanos();
       boolean unknown = false;
+      Duration retryAfter = null;
       for (int attempts = 1; ; attempts++) {
         Duration left = Duration.ofNanos(deadline - System.nanoTime());
         Answer<T> answer = Transport.attempt(least(settings.connectTimeout(), left), least(settings.readTimeout(), left),
@@ -315,10 +315,13 @@ public final class ContextClient implements AutoCloseable {
             || noAnswer && (reads || writeRetried)
             || reads && (status == 408 || status == 500 || status == 502 || status == 503)
             || writeRetried && (status == 502 || status == 503 || status == 409 && IN_PROGRESS.equals(code));
-        Duration wait = failure.retryAfter() != null ? failure.retryAfter() : backoff(attempts);
-        boolean fits = System.nanoTime() + wait.toNanos() + settings.readTimeout().toNanos() <= deadline;
+        if (failure.retryAfter() != null) retryAfter = failure.retryAfter();
+        Duration wait = failure.retryAfter() != null ? failure.retryAfter()
+            : backoff(settings.initialBackoff(), settings.maxBackoff(), attempts);
+        // Compared as durations, so a Retry-After of any size never overflows.
+        boolean fits = wait.plus(settings.readTimeout()).compareTo(Duration.ofNanos(deadline - System.nanoTime())) <= 0;
         if (!retried || attempts >= settings.maxAttempts() || !fits || !sleep(wait)) {
-          throw finished(failure, attempts, unknown, idempotencyPending);
+          throw finished(failure, attempts, unknown, idempotencyPending, retryAfter);
         }
       }
     }
@@ -351,19 +354,20 @@ public final class ContextClient implements AutoCloseable {
           1, false);
     }
 
-    private ContextClientException finished(Failure last, int attempts, boolean unknown, boolean idempotencyPending) {
+    private ContextClientException finished(
+        Failure last, int attempts, boolean unknown, boolean idempotencyPending, Duration retryAfter) {
       Failure failure = new Failure(last.operation(), last.status(), last.code(), last.detail(), last.errors(),
-          last.problem(), last.retryAfter(), last.cause(), attempts, unknown);
-      boolean refusal = last.status() != 0 && last.status() < 500 && !idempotencyPending;
+          last.problem(), retryAfter, last.cause(), attempts, unknown);
+      boolean refusal = last.status() >= 400 && last.status() < 500 && !idempotencyPending;
       return refusal ? refused.apply(failure) : unavailable.apply(failure);
     }
 
-    /** A random wait between 0 and the lesser of max-backoff and initial-backoff times 2 to the n-1. */
-    private Duration backoff(int attempts) {
-      long cap = Math.min(settings.maxBackoff().toMillis(),
-          settings.initialBackoff().toMillis() << Math.min(attempts - 1, 30));
-      return Duration.ofMillis(ThreadLocalRandom.current().nextLong(cap + 1));
-    }
+  }
+
+  /** A random wait between 0 and the lesser of max-backoff and initial-backoff times 2 to the n-1. */
+  static Duration backoff(Duration initial, Duration max, int attempts) {
+    long cap = Math.min(max.toMillis(), initial.toMillis() << Math.min(attempts - 1, 30));
+    return Duration.ofMillis(ThreadLocalRandom.current().nextLong(cap + 1));
   }
 
   /** One attempt's result: the answer read, or the failure it left, and whether a request was sent at all. */
@@ -382,7 +386,7 @@ public final class ContextClient implements AutoCloseable {
   }
 
   /** The attempt never reached the service: refused, unknown host, connect timeout, TLS handshake. */
-  private static boolean neverReached(Throwable cause) {
+  static boolean neverReached(Throwable cause) {
     for (Throwable t = cause; t != null; t = t.getCause()) {
       if (t instanceof ConnectException || t instanceof ConnectTimeoutException || t instanceof UnknownHostException
           || t instanceof NoRouteToHostException || t instanceof SSLHandshakeException) {
@@ -442,11 +446,12 @@ public final class ContextClient implements AutoCloseable {
     return value instanceof String text ? text : null;
   }
 
-  /** Retry-After in whole seconds, as persimmon-ddd-web sends it; null where absent or an HTTP date. */
+  /** Retry-After in whole seconds, as persimmon-ddd-web sends it; null where absent, negative or an HTTP date. */
   private static Duration retryAfter(HttpHeaders headers) {
     String seconds = headers.getFirst(HttpHeaders.RETRY_AFTER);
     try {
-      return seconds == null ? null : Duration.ofSeconds(Long.parseLong(seconds.trim()));
+      long parsed = seconds == null ? -1 : Long.parseLong(seconds.trim());
+      return parsed < 0 ? null : Duration.ofSeconds(parsed);
     } catch (NumberFormatException notSeconds) {
       return null;
     }

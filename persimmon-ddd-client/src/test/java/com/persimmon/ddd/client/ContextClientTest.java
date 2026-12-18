@@ -52,9 +52,18 @@ class ContextClientTest {
   final AtomicReference<String> uri = new AtomicReference<>();
   final AtomicReference<Map<String, List<String>>> headers = new AtomicReference<>();
 
+  final List<ContextClient> opened = new java.util.ArrayList<>();
+
   @AfterEach
   void stop() {
     if (server != null) server.stop(0);
+    opened.forEach(ContextClient::close);
+  }
+
+  /** The client given, its pool closed after the test; one attempt, as these tests read one answer. */
+  ContextClient once(ContextClient client) {
+    opened.add(client);
+    return client.with(CallOptions.none().withMaxAttempts(1));
   }
 
   /** Answers every request with the status, headers and body given, and keeps what was sent. */
@@ -86,8 +95,8 @@ class ContextClientTest {
 
   ContextClient client(String baseUrl) {
     // One attempt: these tests read one answer; ContextClientRetryTest covers the retries.
-    return new ContextClient(RestClient.builder(), HttpClientSettings.defaults(), baseUrl, "s3cret",
-        OrderingRefused::new, OrderingUnavailable::new).with(CallOptions.none().withMaxAttempts(1));
+    return once(new ContextClient(RestClient.builder(), HttpClientSettings.defaults(), baseUrl, "s3cret",
+        OrderingRefused::new, OrderingUnavailable::new));
   }
 
   ContextClientException failureOf(String fixture) throws IOException {
@@ -258,8 +267,8 @@ class ContextClientTest {
       for (HttpMethod method : new HttpMethod[] {HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE, HttpMethod.GET}) {
         received.set(0);
         // One attempt of the core's own, so what is counted is the transport's resends alone.
-        ContextClient client = new ContextClient(underHttpComponents(), HttpClientSettings.defaults(), count(status),
-            "s3cret", OrderingRefused::new, OrderingUnavailable::new).with(CallOptions.none().withMaxAttempts(1));
+        ContextClient client = once(new ContextClient(underHttpComponents(), HttpClientSettings.defaults(),
+            count(status), "s3cret", OrderingRefused::new, OrderingUnavailable::new));
         var call = client.call("anything", method, "/orders/o-1");
         if (method == HttpMethod.POST || method == HttpMethod.PUT) call.body(Map.of("note", "x"));
         assertThatThrownBy(call::send).isInstanceOf(ContextClientException.class);
@@ -282,8 +291,8 @@ class ContextClientTest {
       exchange.close();
     });
     server.start();
-    ContextClient client = new ContextClient(underHttpComponents(), HttpClientSettings.defaults(),
-        "http://127.0.0.1:" + server.getAddress().getPort(), "s3cret", OrderingRefused::new, OrderingUnavailable::new)
+    ContextClient client = once(new ContextClient(underHttpComponents(), HttpClientSettings.defaults(),
+        "http://127.0.0.1:" + server.getAddress().getPort(), "s3cret", OrderingRefused::new, OrderingUnavailable::new))
         .with(CallOptions.none().withReadTimeout(Duration.ofMillis(300)).withMaxAttempts(1));
     long started = System.nanoTime();
     assertThatThrownBy(() -> client.call("slow", HttpMethod.GET, "/orders/o-1").send())

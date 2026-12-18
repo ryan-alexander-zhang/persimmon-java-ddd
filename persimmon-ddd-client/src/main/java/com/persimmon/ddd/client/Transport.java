@@ -62,7 +62,13 @@ final class Transport implements AutoCloseable {
 
   /** Runs one attempt with these timeouts on its own request context. */
   @SuppressWarnings("deprecation") // the connect timeout is per connection config too, but only the request's is per attempt
+  /** The timeouts bound to this thread's attempt; null outside one. */
+  static RequestConfig current() {
+    return ATTEMPT.get();
+  }
+
   static <T> T attempt(Duration connect, Duration read, Duration acquire, java.util.function.Supplier<T> exchange) {
+    RequestConfig outer = ATTEMPT.get(); // a call made inside another's attempt, from an interceptor, restores it
     ATTEMPT.set(RequestConfig.custom()
         .setConnectTimeout(timeout(connect))
         .setResponseTimeout(timeout(read))
@@ -71,7 +77,8 @@ final class Transport implements AutoCloseable {
     try {
       return exchange.get();
     } finally {
-      ATTEMPT.remove();
+      if (outer == null) ATTEMPT.remove();
+      else ATTEMPT.set(outer);
     }
   }
 
@@ -100,6 +107,9 @@ final class Transport implements AutoCloseable {
   /** Apart, so a calling service without Micrometer never loads it. */
   private static final class PoolMetrics {
     static void bind(PoolingHttpClientConnectionManager pool, String name, Object registry) {
+      if (!(registry instanceof io.micrometer.core.instrument.MeterRegistry)) {
+        throw new IllegalArgumentException("meterRegistry must be a Micrometer MeterRegistry, not " + registry.getClass());
+      }
       new io.micrometer.core.instrument.binder.httpcomponents.hc5.PoolingHttpClientConnectionManagerMetricsBinder(
               pool, name)
           .bindTo((io.micrometer.core.instrument.MeterRegistry) registry);

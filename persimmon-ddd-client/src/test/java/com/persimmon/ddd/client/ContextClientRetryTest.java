@@ -234,6 +234,197 @@ class ContextClientRetryTest {
     assertThat(requests).hasSize(2);
   }
 
+  /** Serves a fresh script, forgetting the requests and the server before it. */
+  String again(Reply... script) throws IOException {
+    if (server != null) server.close();
+    requests.clear();
+    return serve(script);
+  }
+
+  ContextClient on(String baseUrl) {
+    if (client != null) client.close();
+    return client(baseUrl);
+  }
+
+  @Test
+  void aReadIsRetriedOn408_500And502() throws IOException {
+    for (int status : new int[] {408, 500, 502}) {
+      ContextClient orders = on(again(Reply.of(status)));
+      orders.call("order", HttpMethod.GET, "/orders/o-1").send();
+      assertThat(requests).as("answered %d", status).hasSize(2);
+    }
+  }
+
+  @Test
+  void aKeyedWriteIsRetriedOn502ButNotOn429_504Or408() throws IOException {
+    ContextClient orders = on(again(Reply.of(502)));
+    orders.call("place", HttpMethod.POST, "/orders").keyed().body(Map.of()).send();
+    assertThat(requests).hasSize(2);
+    for (int status : new int[] {429, 504, 408}) {
+      orders = on(again(Reply.of(status)));
+      ContextClient placing = orders;
+      failureOf(() -> placing.call("place", HttpMethod.POST, "/orders").keyed().body(Map.of()).send());
+      assertThat(requests).as("answered %d", status).hasSize(1);
+    }
+  }
+
+  @Test
+  void aKeyedWriteThatSpendsItsAttemptsOn502OrWhileInProgressHasAnUnknownOutcome() throws IOException {
+    ContextClient orders = on(again(Reply.of(502), Reply.of(502), Reply.of(502)));
+    var failed = failureOf(() -> orders.call("place", HttpMethod.POST, "/orders").keyed().body(Map.of()).send());
+    assertThat(failed.attempts()).isEqualTo(3);
+    assertThat(failed.outcomeUnknown()).isTrue();
+    ContextClient pending = on(again(Reply.coded(409, "idempotency.in-progress", "0"),
+        Reply.coded(409, "idempotency.in-progress", "0"), Reply.coded(409, "idempotency.in-progress", "0")));
+    var running = failureOf(() -> pending.call("place", HttpMethod.POST, "/orders").keyed().body(Map.of()).send());
+    assertThat(running).isInstanceOf(UnavailableException.class);
+    assertThat(running.attempts()).isEqualTo(3);
+    assertThat(running.outcomeUnknown()).isTrue();
+  }
+
+  @Test
+  void theRetryAfterReportedIsTheLastOneSent() throws IOException {
+    ContextClient orders = on(again(Reply.coded(503, null, "0"), Reply.dropped(), Reply.dropped()));
+    var lost = failureOf(() -> orders.call("order", HttpMethod.GET, "/orders/o-1").send());
+    assertThat(lost.status()).isZero();
+    assertThat(lost.retryAfter()).contains(Duration.ZERO);
+  }
+
+  @Test
+  void aRetryWaitsTheRetryAfterSentButOnlyWhereTheDeadlineStillHoldsAFullReadAfterIt() throws IOException {
+    ContextClient orders = on(again(Reply.coded(503, null, "1")));
+    long started = System.nanoTime();
+    orders.call("order", HttpMethod.GET, "/orders/o-1").send();
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isGreaterThanOrEqualTo(Duration.ofSeconds(1));
+    assertThat(requests).hasSize(2);
+    ContextClient tight = on(again(Reply.coded(503, null, "1"))).with(CallOptions.none().withDeadline(Duration.ofSeconds(3)));
+    failureOf(() -> tight.call("order", HttpMethod.GET, "/orders/o-1").send()); // 1 s wait + a 5 s read > 3 s
+    assertThat(requests).hasSize(1);
+  }
+
+  @Test
+  void theBackoffStaysWithinItsBound() {
+    for (int attempts = 1; attempts <= 8; attempts++) {
+      long bound = Math.min(2000, 100L << (attempts - 1));
+      for (int sample = 0; sample < 200; sample++) {
+        assertThat(ContextClient.backoff(Duration.ofMillis(100), Duration.ofSeconds(2), attempts).toMillis())
+            .isBetween(0L, bound);
+      }
+    }
+  }
+
+  @Test
+  void refusedConnectTimedOutUnknownHostAndFailedHandshakeNeverReachedTheService() {
+    assertThat(ContextClient.neverReached(new java.net.ConnectException("refused"))).isTrue();
+    assertThat(ContextClient.neverReached(new org.apache.hc.client5.http.ConnectTimeoutException("connect"))).isTrue();
+    assertThat(ContextClient.neverReached(new java.io.IOException(new java.net.UnknownHostException("nowhere"))))
+        .isTrue();
+    assertThat(ContextClient.neverReached(new javax.net.ssl.SSLHandshakeException("handshake"))).isTrue();
+    assertThat(ContextClient.neverReached(new java.net.SocketTimeoutException("read"))).isFalse();
+    assertThat(ContextClient.neverReached(new java.net.SocketException("reset"))).isFalse();
+  }
+
+  /** A server that accepts every connection and never says a word, so a TLS handshake never starts. */
+  String silent() throws IOException {
+    if (server != null) server.close();
+    server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    ServerSocket socket = server;
+    Thread accepting = new Thread(() -> {
+      List<Socket> held = new ArrayList<>();
+      while (!socket.isClosed()) {
+        try {
+          held.add(socket.accept());
+        } catch (IOException closed) {
+          for (Socket each : held) {
+            try {
+              each.close();
+            } catch (IOException ignored) {
+              // closing
+            }
+          }
+          return;
+        }
+      }
+    });
+    accepting.setDaemon(true);
+    accepting.start();
+    return "https://127.0.0.1:" + socket.getLocalPort();
+  }
+
+  @Test
+  void aStalledHandshakeIsAConnectTimeoutCutToTheDeadlineAndNeverReachedTheService() throws IOException {
+    ContextClient orders = on(silent()).with(CallOptions.none().withConnectTimeout(Duration.ofSeconds(5))
+        .withDeadline(Duration.ofMillis(400)));
+    long started = System.nanoTime();
+    failureOf(() -> orders.call("order", HttpMethod.GET, "/orders/o-1").send());
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(1500));
+    ContextClient placing = on(silent()).with(CallOptions.none().withConnectTimeout(Duration.ofMillis(200))
+        .withMaxAttempts(2).withInitialBackoff(Duration.ofMillis(10)).withMaxBackoff(Duration.ofMillis(20)));
+    var stalled = failureOf(() -> placing.call("place", HttpMethod.POST, "/orders").body(Map.of()).send());
+    assertThat(stalled.attempts()).isEqualTo(2);
+    assertThat(stalled.outcomeUnknown()).isFalse();
+  }
+
+  @Test
+  void aFullPoolIsNotRetriedNorUnknownAndItsWaitIsCutToTheDeadline() throws Exception {
+    var environment = new MockEnvironment()
+        .withProperty("acme.ordering.client.base-url", serve(Reply.after(2000)))
+        .withProperty("acme.ordering.client.credential", "s3cret")
+        .withProperty("acme.ordering.client.max-connections", "1")
+        .withProperty("acme.ordering.client.connection-acquire-timeout", "5s");
+    client = bind(environment, ClientDefaults.none(), null);
+    ContextClient orders = client;
+    Thread holding = new Thread(() -> orders.call("order", HttpMethod.GET, "/orders/o-1").send());
+    holding.start();
+    while (requests.isEmpty()) Thread.sleep(10);
+    long started = System.nanoTime();
+    var full = failureOf(() -> orders.with(CallOptions.none().withDeadline(Duration.ofMillis(300)))
+        .call("place", HttpMethod.POST, "/orders").body(Map.of()).send());
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(1500));
+    assertThat(full.attempts()).isEqualTo(1);
+    assertThat(full.outcomeUnknown()).isFalse();
+    holding.join();
+  }
+
+  @Test
+  void theSslBundleNamedUnderThePrefixIsLookedUpInTheServicesBundles() {
+    var environment = new MockEnvironment()
+        .withProperty("acme.ordering.client.base-url", "https://ordering")
+        .withProperty("acme.ordering.client.credential", "s3cret")
+        .withProperty("acme.ordering.client.ssl-bundle", "private");
+    assertThatThrownBy(() -> ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(),
+            HttpClientSettings.defaults(), new org.springframework.boot.ssl.DefaultSslBundleRegistry(), null,
+            ClientDefaults.none(), RefusedException::new, UnavailableException::new))
+        .isInstanceOf(org.springframework.boot.ssl.NoSuchSslBundleException.class).hasMessageContaining("private");
+  }
+
+  @Test
+  void anAttemptsTimeoutsAreUnboundAfterItAndANestedAttemptRestoresTheOuterOnes() {
+    assertThatThrownBy(() -> Transport.attempt(Duration.ofSeconds(1), Duration.ofSeconds(2), Duration.ofSeconds(3),
+        () -> {
+          var outer = Transport.current();
+          assertThatThrownBy(() -> Transport.attempt(Duration.ofMillis(1), Duration.ofMillis(2), Duration.ofMillis(3),
+              () -> {
+                throw new IllegalStateException("inner");
+              })).hasMessage("inner");
+          assertThat(Transport.current()).isSameAs(outer);
+          throw new IllegalStateException("outer");
+        })).hasMessage("outer");
+    assertThat(Transport.current()).isNull();
+  }
+
+  @Test
+  void withRefusesEveryValueOutOfRange() {
+    client = client("http://ordering");
+    for (CallOptions out : List.of(CallOptions.none().withMaxAttempts(0),
+        CallOptions.none().withConnectTimeout(Duration.ofMillis(-1)),
+        CallOptions.none().withReadTimeout(Duration.ZERO),
+        CallOptions.none().withConnectionAcquireTimeout(Duration.ZERO),
+        CallOptions.none().withInitialBackoff(Duration.ofSeconds(3)))) {
+      assertThatThrownBy(() -> client.with(out)).as("%s", out).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
   static ContextClient bind(MockEnvironment environment, ClientDefaults defaults, Object meterRegistry) {
     return ContextClient.bind(environment, "acme.ordering.client", RestClient.builder(), HttpClientSettings.defaults(),
         null, meterRegistry, defaults, RefusedException::new, UnavailableException::new);

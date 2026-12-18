@@ -1,5 +1,6 @@
 package com.persimmon.ddd.client;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +52,11 @@ public abstract class ContextClientException extends RuntimeException {
     return failure.errors();
   }
 
+  /** The last Retry-After the service sent over the call's attempts: a 429's or a 503's. */
+  public Optional<Duration> retryAfter() {
+    return Optional.ofNullable(failure.retryAfter());
+  }
+
   /** The attempts made. */
   public int attempts() {
     return failure.attempts();
@@ -58,7 +64,7 @@ public abstract class ContextClientException extends RuntimeException {
 
   /**
    * Whether a write may have taken effect: read its outcome before sending it again, under a new key above all. Always
-   * false for a read and for a refusal.
+   * false for a read; a refusal may carry it, when an earlier attempt of a keyed write was sent with no answer.
    */
   public boolean outcomeUnknown() {
     return failure.outcomeUnknown();
