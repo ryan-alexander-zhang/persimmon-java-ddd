@@ -69,9 +69,10 @@ public class WebAutoConfiguration {
 
   @Bean
   @ConditionalOnMissingBean
-  public WebExceptionHandler persimmonWebExceptionHandler(
-      Problems problems, UnavailableDependencies unavailable, UnavailableCodes codes) {
-    return new WebExceptionHandler(problems, unavailable, codes);
+  public WebExceptionHandler persimmonWebExceptionHandler(Problems problems, UnavailableDependencies unavailable,
+      UnavailableCodes codes, WebProperties properties, ContextNames contexts, ObjectProvider<HandlerMapping> mappings) {
+    return new WebExceptionHandler(problems, unavailable, codes,
+        new UnavailableCodes(null, properties.tooLong().codes(), contexts, () -> mappings.orderedStream().toList()));
   }
 
   /** A fraction sent for an integer (an amount in cents) is a 400, never silently truncated. */

@@ -6,6 +6,7 @@ import com.persimmon.ddd.core.DomainException;
 import com.persimmon.ddd.core.ErrorCategory;
 import com.persimmon.ddd.core.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import org.slf4j.Logger;
@@ -44,6 +45,7 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
   private final Problems problems;
   private final UnavailableDependencies unavailable;
   private final UnavailableCodes unavailableCodes;
+  private final UnavailableCodes tooLongCodes;
 
   public WebExceptionHandler(Problems problems) {
     this(problems, new UnavailableDependencies(t -> false, t -> null, Duration.ofSeconds(1)), UnavailableCodes.fixed(null));
@@ -56,9 +58,20 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
 
   /** {@code unavailableCodes} picks the code of a 503 for an unavailable dependency by the handler's context. */
   public WebExceptionHandler(Problems problems, UnavailableDependencies unavailable, UnavailableCodes unavailableCodes) {
+    this(problems, unavailable, unavailableCodes, UnavailableCodes.fixed(null));
+  }
+
+  /**
+   * {@code tooLongCodes} picks the code of a 504 for a statement its own timeout cut by the handler's context; a
+   * context without one answers such a statement 503, as an unavailable dependency.
+   */
+  public WebExceptionHandler(
+      Problems problems, UnavailableDependencies unavailable, UnavailableCodes unavailableCodes,
+      UnavailableCodes tooLongCodes) {
     this.problems = problems;
     this.unavailable = unavailable;
     this.unavailableCodes = unavailableCodes;
+    this.tooLongCodes = tooLongCodes;
   }
 
   @ExceptionHandler(DomainException.class)
@@ -72,6 +85,15 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
       if (t instanceof OutcomeUnknownException unknown) {
         return respond(problems.of(unknown)); // wrapped, it is still the operation's unknown outcome
       }
+    }
+    String tooLong = statementCut(ex) ? tooLongCodes.of(request) : null;
+    if (tooLong != null) {
+      log.warn("event=statement_too_long error_type={}", ex.getClass().getName());
+      ProblemDetail problem = problems.of(HttpStatus.GATEWAY_TIMEOUT, TOO_LONG, List.of());
+      problem.setType(URI.create("/problems/too-long"));
+      problem.setTitle("Took too long");
+      problem.setProperty("code", tooLong);
+      return respond(problem);
     }
     Throwable cause = unavailable.cause(ex);
     if (cause != null) {
@@ -114,6 +136,30 @@ public class WebExceptionHandler extends ResponseEntityExceptionHandler {
       headers.set(HttpHeaders.RETRY_AFTER, unavailable.retryAfter());
     }
     return headers;
+  }
+
+  private static final String TOO_LONG = "The work took longer than this service allows; it was stopped.";
+
+  /**
+   * A statement its own timeout cut: Spring's QueryTimeoutException, JDBC's SQLTimeoutException, or SQLState 57014
+   * (PostgreSQL's and H2's cancelled statement). A lost connection or a full pool is not one.
+   */
+  private static boolean statementCut(Throwable ex) {
+    for (Throwable t = ex; t != null; t = t.getCause()) {
+      if (isA(t, "org.springframework.dao.QueryTimeoutException") || t instanceof java.sql.SQLTimeoutException
+          || t instanceof java.sql.SQLException sql && "57014".equals(sql.getSQLState())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** By name: spring-tx is optional here, so its types are never loaded by this class. */
+  private static boolean isA(Throwable t, String type) {
+    for (Class<?> c = t.getClass(); c != null; c = c.getSuperclass()) {
+      if (c.getName().equals(type)) return true;
+    }
+    return false;
   }
 
   /** What an unavailable dependency becomes: the configured code, else uncoded, category UNAVAILABLE. */

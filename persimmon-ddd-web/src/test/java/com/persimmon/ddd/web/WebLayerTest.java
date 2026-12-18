@@ -47,7 +47,8 @@ import org.springframework.web.bind.annotation.RestController;
 @SpringBootTest(properties = {
     "persimmon.ddd.web.unavailable.code=test.store-unavailable",
     "persimmon.ddd.web.unavailable.retry-after=2500ms",
-    "persimmon.ddd.web.unavailable.codes.payment=payment.store-unavailable"})
+    "persimmon.ddd.web.unavailable.codes.payment=payment.store-unavailable",
+    "persimmon.ddd.web.too-long.codes.payment=payment.read-too-long"})
 @AutoConfigureMockMvc
 class WebLayerTest {
   @Autowired MockMvc mvc;
@@ -142,6 +143,11 @@ class WebLayerTest {
         com.persimmon.ddd.application.RequestOutcome.current().orElseThrow().markCommitted();
       }
       return new Unwritable("x");
+    }
+
+    @PostMapping("/t/read-cut")
+    void readCut() {
+      throw new org.springframework.dao.QueryTimeoutException("cut");
     }
 
     @PostMapping("/t/outcome-unknown")
@@ -243,6 +249,28 @@ class WebLayerTest {
     Slice<String> slice() {
       return new Slice<>(List.of("a"), new Cursor("next-1"));
     }
+  }
+
+  @Test
+  void aStatementCutByItsTimeoutIs504WithTheContextsCodeWhereTheContextListsOne() throws Exception {
+    for (String path : new String[] {"/payment/read-cut", "/payment/read-cancelled"}) {
+      mvc.perform(post(path))
+          .andExpect(status().isGatewayTimeout())
+          .andExpect(header().doesNotExist("Retry-After"))
+          .andExpect(jsonPath("$.type").value("/problems/too-long"))
+          .andExpect(jsonPath("$.code").value("payment.read-too-long"));
+    }
+    for (String path : new String[] {"/payment/socket-timeout", "/payment/pool-full"}) {
+      mvc.perform(post(path))
+          .andExpect(status().isServiceUnavailable())
+          .andExpect(jsonPath("$.code").value("payment.store-unavailable"));
+    }
+    mvc.perform(post("/t/read-cut")) // a context that lists no code keeps the 503
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.code").value("test.store-unavailable"));
+    mvc.perform(post("/payment/read-cut").param("committed", "true"))
+        .andExpect(status().isInternalServerError())
+        .andExpect(jsonPath("$.code").value("store.outcome-unknown"));
   }
 
   @Test

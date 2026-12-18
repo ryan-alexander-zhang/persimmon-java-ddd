@@ -184,7 +184,12 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   the request maps to (the first package under the application's base package), else
   `persimmon.ddd.web.unavailable.code` when set, and is logged at WARN with class names only. Throw a `DomainException` whose code has `ErrorCategory.UNAVAILABLE` for other
   dependencies (an upstream API). Every 503 carries `Retry-After`
-  (`persimmon.ddd.web.unavailable.retry-after`, 1s). A 503 means nothing was done: it is answered
+  (`persimmon.ddd.web.unavailable.retry-after`, 1s). A context that names a code under
+  `persimmon.ddd.web.too-long.codes.<context>` answers a statement its own timeout cut (Spring's
+  `QueryTimeoutException`, JDBC's `SQLTimeoutException`, or SQLState `57014`, PostgreSQL's and H2's
+  cancelled statement) 504 `/problems/too-long` with that code and no `Retry-After`: the work ran
+  past its bound, and a repeat would run it again. A lost connection or a full pool stays 503; a
+  context that names no code keeps 503 for a cut statement too. A 503 means nothing was done: it is answered
   only while no outermost command of the request has committed (the first command the request's
   thread sends while no other runs; `RequestOutcome` records it). After one committed, any 5xx is 500
   `store.outcome-unknown` (a code has one status in every contract), as is a commit that failed once
