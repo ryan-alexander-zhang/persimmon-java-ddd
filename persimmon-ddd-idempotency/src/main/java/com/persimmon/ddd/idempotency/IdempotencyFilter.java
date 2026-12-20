@@ -25,7 +25,6 @@ import java.io.InputStreamReader;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HexFormat;
@@ -55,7 +54,8 @@ import org.springframework.web.util.pattern.PathPatternParser;
  * it is 400 {@code idempotency.key-required}. Declared
  * {@code key-scope-headers} narrow the principal, so another value of one is another key. "The same
  * request" is the same method, path, query, content type, body and declared
- * {@code fingerprint-headers}. A retry of the same request gets the stored response; a different
+ * {@code fingerprint-headers}. A {@code scopes} entry gives the paths it names lists of their own, so a
+ * header added for one route never moves another route's keys. A retry of the same request gets the stored response; a different
  * request under the same key is 422; a retry
  * while the first is still running is 409.
  *
@@ -90,14 +90,17 @@ public class IdempotencyFilter extends OncePerRequestFilter {
   private final List<ProblemCustomizer> customizers;
   private final Set<String> methods;
   private final Set<String> replayedHeaders;
-  private final List<String> fingerprintHeaders;
-  private final List<String> keyScopeHeaders;
+  private final Headers defaultHeaders;
+  private final List<Headers> scopes;
   private final UnavailableDependencies unavailable;
   private final ReleaseQueue releases;
   private final UnavailableCodes unavailableCodes;
   private final List<PathPattern> paths;
   private final List<PathPattern> requireKeyPaths;
   private final List<PathPattern> unavailableCodePaths;
+
+  /** The key-scope and fingerprint headers of the paths they apply to (every path for the default), normalized. */
+  private record Headers(List<PathPattern> paths, List<String> keyScope, List<String> fingerprint) {}
 
   /** A {@link ResponseRetention} with its paths parsed. */
   private record Retention(ResponseRetention rule, List<PathPattern> paths) {}
@@ -130,8 +133,15 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     this.methods = properties.methods().stream().map(m -> m.toUpperCase(Locale.ROOT)).collect(java.util.stream.Collectors.toSet());
     this.replayedHeaders = new java.util.HashSet<>(REPLAYED_HEADERS);
     properties.replayedHeaders().forEach(h -> replayedHeaders.add(h.toLowerCase(Locale.ROOT)));
-    this.fingerprintHeaders = normalized(properties.fingerprintHeaders());
-    this.keyScopeHeaders = normalized(properties.keyScopeHeaders());
+    this.defaultHeaders = new Headers(List.of(), IdempotencyScopes.normalized(properties.keyScopeHeaders()),
+        IdempotencyScopes.normalized(properties.fingerprintHeaders()));
+    this.scopes = properties.scopes().stream().map(scope -> {
+      if (scope.paths().isEmpty()) {
+        throw new IllegalStateException("persimmon.ddd.idempotency.scopes: an entry names no paths");
+      }
+      return new Headers(scope.paths().stream().map(PathPatternParser.defaultInstance::parse).toList(),
+          IdempotencyScopes.normalized(scope.keyScopeHeaders()), IdempotencyScopes.normalized(scope.fingerprintHeaders()));
+    }).toList();
     this.paths = properties.paths().stream().map(PathPatternParser.defaultInstance::parse).toList();
     this.requireKeyPaths = properties.requireKeyPaths().stream().map(PathPatternParser.defaultInstance::parse).toList();
     this.unavailableCodePaths = properties.unavailableCodePaths().stream().map(PathPatternParser.defaultInstance::parse).toList();
@@ -143,7 +153,11 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     String rawKey = request.getHeader(properties.header());
     PathContainer path = PathContainer.parsePath(request.getRequestURI().substring(request.getContextPath().length()));
     boolean requiredHere = matches(requireKeyPaths, path);
-    boolean inScope = paths.isEmpty() || matches(paths, path) || requiredHere;
+    Headers headers = scopes.stream().filter(scope -> matches(scope.paths(), path)).findFirst().orElse(null);
+    boolean inScope = paths.isEmpty() || matches(paths, path) || requiredHere || headers != null;
+    if (headers == null) {
+      headers = defaultHeaders;
+    }
     if (!methods.contains(request.getMethod().toUpperCase(Locale.ROOT)) || !inScope
         || (rawKey == null || rawKey.isBlank()) && !(properties.requireKey() || requiredHere)) {
       chain.doFilter(request, response);
@@ -165,8 +179,9 @@ public class IdempotencyFilter extends OncePerRequestFilter {
       return;
     }
     String principal = request.getUserPrincipal() == null ? "" : request.getUserPrincipal().getName();
-    Key key = new Key(TenantContext.effective().value(), scoped(principal, request), rawKey);
-    String fingerprint = fingerprint(buffered);
+    Key key = new Key(TenantContext.effective().value(),
+        IdempotencyScopes.of(principal, headers.keyScope(), name -> Collections.list(request.getHeaders(name))), rawKey);
+    String fingerprint = fingerprint(buffered, headers.fingerprint());
     String token = UUID.randomUUID().toString();
     Retention retention = retentions.stream()
         .filter(candidate -> matches(candidate.paths(), path)).findFirst().orElse(null);
@@ -368,62 +383,19 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     return patterns.stream().anyMatch(pattern -> pattern.matches(path));
   }
 
-  /** Lowercased, deduplicated, sorted: header order and case never matter. */
-  private static List<String> normalized(List<String> headers) {
-    return headers.stream().map(h -> h.toLowerCase(Locale.ROOT)).distinct().sorted().toList();
-  }
-
   /**
    * SHA-256 over method, path, query, content type, declared headers and body: what "the same
    * request" means. None declared hashes as before.
    */
-  private String fingerprint(BufferedRequest request) {
-    MessageDigest digest = sha256();
+  private static String fingerprint(BufferedRequest request, List<String> fingerprintHeaders) {
+    MessageDigest digest = IdempotencyScopes.sha256();
     for (String part : List.of(request.getMethod(), request.getRequestURI(), String.valueOf(request.getQueryString()), String.valueOf(request.getContentType()))) {
       digest.update(part.getBytes(StandardCharsets.UTF_8));
       digest.update((byte) '\n');
     }
-    update(digest, fingerprintHeaders, request);
+    IdempotencyScopes.update(digest, fingerprintHeaders, name -> Collections.list(request.getHeaders(name)));
     digest.update(request.body);
     return HexFormat.of().formatHex(digest.digest());
-  }
-
-  /**
-   * The principal column, narrowed by the declared scope headers: a SHA-256 over the principal and
-   * those headers, 64 hex characters whatever the principal's length. None declared, the principal
-   * as it is.
-   */
-  private String scoped(String principal, HttpServletRequest request) {
-    if (keyScopeHeaders.isEmpty()) {
-      return principal;
-    }
-    MessageDigest digest = sha256();
-    byte[] bytes = principal.getBytes(StandardCharsets.UTF_8);
-    digest.update((bytes.length + ":").getBytes(StandardCharsets.UTF_8));
-    digest.update(bytes);
-    update(digest, keyScopeHeaders, request);
-    return HexFormat.of().formatHex(digest.digest());
-  }
-
-  /** Each header as its name, its value count (0 when absent) and each value length-prefixed, so absent and empty differ. */
-  private static void update(MessageDigest digest, List<String> names, HttpServletRequest request) {
-    for (String name : names) {
-      List<String> values = Collections.list(request.getHeaders(name));
-      digest.update((name + '\n' + values.size() + '\n').getBytes(StandardCharsets.UTF_8));
-      for (String value : values) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        digest.update((bytes.length + ":").getBytes(StandardCharsets.UTF_8));
-        digest.update(bytes);
-      }
-    }
-  }
-
-  private static MessageDigest sha256() {
-    try {
-      return MessageDigest.getInstance("SHA-256");
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException(e);
-    }
   }
 
   static final class BodyTooLarge extends IOException {}

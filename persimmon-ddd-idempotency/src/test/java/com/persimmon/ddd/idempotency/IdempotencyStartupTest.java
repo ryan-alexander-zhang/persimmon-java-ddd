@@ -41,7 +41,7 @@ class IdempotencyStartupTest {
     return new IdempotencyFilter(mock(IdempotencyStore.class),
         new IdempotencyProperties(true, "Idempotency-Key", Duration.ofHours(24), Duration.ofMinutes(1), false,
             List.of("POST"), DataSize.ofKilobytes(1), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(),
-            "idempotency.unavailable"),
+            "idempotency.unavailable", List.of()),
         JsonMapper.builder().build(), retentions, List.of());
   }
 

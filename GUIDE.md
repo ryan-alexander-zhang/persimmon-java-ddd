@@ -219,8 +219,31 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   `key-scope-headers`. Headers named in `key-scope-headers` narrow it further,
   so the same key under another value of one (or absent instead of empty) is a separate call that
   runs. Then the `principal` column holds a SHA-256 of the principal and those headers instead of
-  the principal; no migration, and the key keeps its 255 characters. Declaring or changing the list
-  re-keys every request, so a retry of a call made before the change runs again. Completed responses expire after `persimmon.ddd.idempotency.ttl` (24h).
+  the principal; no migration, and the key keeps its 255 characters. Every listed header enters the
+  hash, an absent one too, so declaring or changing the list re-keys every request it applies to,
+  even one that never carries the new header: a retry of a call made before the change runs again.
+  A route that needs headers of its own takes a `persimmon.ddd.idempotency.scopes` entry, so the
+  change stays on that route:
+
+  ```yaml
+  persimmon.ddd.idempotency:
+    key-scope-headers: X-Gateway-Caller,X-Gateway-Creator     # every path no entry names, as before
+    scopes:
+      - paths: /notices/**,/recipients/**                     # in scope even when paths does not cover them
+        key-scope-headers: X-Acting-Creator                   # in place of the global list, not beside it
+        fingerprint-headers: X-Channel
+  ```
+
+  The first entry whose paths match decides; a path no entry names keeps the global lists, hashed
+  exactly as before, so adding an entry moves only its own paths' keys. An entry with the same list
+  as the global one hashes the same, so a route can move into an entry without re-keying.
+  Change a route's scope or fingerprint headers only when no retry can cross the deploy (one under
+  the old list, its retry under the new, or old and new instances side by side in a rolling deploy):
+  where the operation must never run twice (money, a call outside), drain its callers or wait out
+  the TTL first, or give the change a new path. Pin the scope of one sample request per route in a
+  test with `IdempotencyScopes.of(principal, scopeHeaders, headers)`: it is the filter's own
+  computation, so a change that would re-key that route fails the test first.
+  Completed responses expire after `persimmon.ddd.idempotency.ttl` (24h).
   A key's outcome commits with the operation it keys: the claim (`PENDING`) commits on its own, and
   the request's outermost command marks the key `TAKEN` in its own transaction, after its handler
   returns and before its commit, so the mark commits exactly when the command does. The answer is
@@ -631,6 +654,7 @@ Properties, with defaults:
 | `persimmon.ddd.idempotency.replayed-headers` | [] | response headers a replay carries besides `Content-Type`, `Location`, `ETag`, `Content-Language` |
 | `persimmon.ddd.idempotency.fingerprint-headers` | [] | request headers that are part of "the same request" (e.g. one that names who the call is for); another value, or absent instead of empty, under the same key is 422 |
 | `persimmon.ddd.idempotency.key-scope-headers` | [] | request headers that scope the key next to tenant and principal (e.g. caller and the party the call is for); another value, or absent instead of empty, is another key that runs |
+| `persimmon.ddd.idempotency.scopes` | [] | entries of `paths`, `key-scope-headers`, `fingerprint-headers`: the first whose paths match uses its own lists in place of the global ones; its paths are in scope; an entry without paths refuses to start |
 | `persimmon.ddd.idempotency.paths` | [] | path patterns the filter applies to (Spring MVC syntax, without the context path); none listed, every path |
 | `persimmon.ddd.idempotency.require-key-paths` | [] | path patterns, same syntax, where an unsafe request without a key is 400 `idempotency.key-required` even with `require-key` off; each is in scope even outside `paths` |
 | `persimmon.ddd.idempotency.unavailable-code` | blank | code of the 503 for a claim the store cannot take, on `unavailable-code-paths`; blank, or elsewhere, the web module's code for the request's context (`idempotency.unavailable` when none) |

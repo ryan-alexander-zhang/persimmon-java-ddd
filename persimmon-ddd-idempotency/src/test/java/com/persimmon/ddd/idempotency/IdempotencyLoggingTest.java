@@ -355,7 +355,7 @@ class IdempotencyLoggingTest {
       HttpServletResponse response, FilterChain chain) throws Exception {
     IdempotencyFilter filter = new IdempotencyFilter(target,
         new IdempotencyProperties(true, "Idempotency-Key", TTL, LEASE, true,
-            List.of("POST"), DataSize.ofBytes(1024), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(), "idempotency.unavailable"), json, List.of(Retentions.everywhere(retention)), List.of());
+            List.of("POST"), DataSize.ofBytes(1024), List.of(), List.of(), List.of(), -90, List.of(), List.of(), List.of(), "idempotency.unavailable", List.of()), json, List.of(Retentions.everywhere(retention)), List.of());
     new RequestIdFilter("X-Request-Id").doFilter(request, response,
         (r, s) -> filter.doFilter(r, s, chain));
   }

@@ -34,4 +34,13 @@ public record IdempotencyProperties(
     /* Path patterns, in the same syntax, where unavailable-code applies; none listed, every path. */
     @DefaultValue List<String> unavailableCodePaths,
     /* The code of the 503 for a claim the store cannot take, on unavailable-code-paths. Blank (the default), or outside them: the code the handler's own 503 would carry (persimmon.ddd.web.unavailable.codes / code), idempotency.unavailable when none is configured. */
-    String unavailableCode) {}
+    String unavailableCode,
+    /* Routes with key-scope and fingerprint headers of their own, in place of the lists above. The first whose paths match decides; a request matching none uses key-scope-headers and fingerprint-headers. Each entry's paths are in scope even when paths does not cover them. */
+    @DefaultValue List<Scope> scopes) {
+
+  /** Paths (Spring MVC's syntax, without the context path) whose keys are scoped, and whose requests compared, by headers of their own. */
+  public record Scope(
+      @DefaultValue List<String> paths,
+      @DefaultValue List<String> keyScopeHeaders,
+      @DefaultValue List<String> fingerprintHeaders) {}
+}
