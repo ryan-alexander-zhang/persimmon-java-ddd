@@ -81,6 +81,11 @@ public class MybatisOutboxStore implements OutboxStore {
         == 1;
   }
 
+  @Override
+  public boolean putBack(String eventId, String token, Instant until) {
+    return outbox.update(null, unleased(held(eventId, token)).set("next_attempt_at", until)) == 1;
+  }
+
   /** The row leaves the outbox first, so a worker that lost it writes no dead letter. */
   @Override
   @Transactional
@@ -250,6 +255,6 @@ public class MybatisOutboxStore implements OutboxStore {
     return new OutboxMessage(
         r.getEventId(), r.getSource(), r.getType(), r.getVersion(), r.getPayload(), r.getOccurredAt(),
         r.getSubject(), r.getCorrelationId(), r.getCausationId(), r.getDestination(), r.getTenantId(),
-        r.getTraceparent(), r.getTracestate(), r.getAttempts());
+        r.getTraceparent(), r.getTracestate(), r.getAttempts(), r.getCreatedAt());
   }
 }

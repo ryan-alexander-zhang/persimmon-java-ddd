@@ -562,7 +562,11 @@ persimmon.ddd.rabbit.consumer:
 Rejected messages land in `<queue>.dlq`.
 
 **Evolving an event.** Bump `version` and add an `EventUpcaster<OldEvent, NewEvent>` bean on the
-consumer; old rows and old records are moved forward before delivery.
+consumer; old rows and old records are moved forward before delivery. The other way round cannot be:
+during a rollout an old instance also claims rows of the types and versions only the new one has. It
+puts such a row back, no attempt counted, for a new instance to take, and dead-letters it only
+`persimmon.ddd.outbox.unknown-type-wait` (15m) after it fell due. Set that longer than a rollout
+takes; later rows of the subject wait behind it.
 
 **Synchronous calls.** When a context needs an answer now, the provider publishes an interface
 and record DTOs in its `-api` module and implements them as a bean; the consumer injects the
@@ -648,6 +652,7 @@ Properties, with defaults:
 | `persimmon.ddd.outbox.stuck-after` | 5m | a delivery running longer is logged at WARN and counted in `persimmon.outbox.stuck`, once |
 | `persimmon.ddd.outbox.shutdown-timeout` | 30s | how long stopping waits for running rows; keep it under the pod's termination grace period, minus the rest of shutdown |
 | `persimmon.ddd.outbox.max-attempts` | 10 | transient failures before dead-lettering |
+| `persimmon.ddd.outbox.unknown-type-wait` | 15m | how long after it fell due a row this instance has no class for is left to an instance that has one, before it is dead-lettered; longer than a rollout takes, old instances included |
 | `persimmon.ddd.outbox.retry.base-backoff` / `max-backoff` | 1s / 1m | exponential with jitter |
 | `persimmon.ddd.outbox.cleanup.enabled` | false | purge sent rows and old inbox records |
 | `persimmon.ddd.outbox.cleanup.retention` / `inbox-retention` | 7d / 30d | inbox retention must exceed the broker's; a dead letter's inbox records stay until it is replayed or discarded |
@@ -807,7 +812,8 @@ a baseline and fail on new findings only. The rules are tested on the PMD that m
 ## 13. Known limits
 
 - A scheduled command without `@CommandType` is stored under its class name; a rename strands
-  pending rows as permanent dead letters (replay after restoring the name).
+  pending rows, dead-lettered `unknown-type-wait` after they fall due (replay after restoring the
+  name).
 - A listener declared with `@EventListener(id = "...")` cannot be traced to its class; it is
   recorded under the deployable's name, not a context's.
 - A listener registered after the context started (lazy beans) takes part from the next delivery

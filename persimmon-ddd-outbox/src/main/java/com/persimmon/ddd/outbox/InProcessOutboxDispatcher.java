@@ -132,7 +132,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
       Class<? extends Command<?>> type =
           commandCatalog
               .lookup(message.type())
-              .orElseThrow(() -> new PermanentDispatchException("no local command class for " + message.type()));
+              .orElseThrow(() -> new UnknownTypeException("no local command class for " + message.type()));
       Command<?> command;
       try {
         command = json.readValue(message.payload(), type);
@@ -153,7 +153,7 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
             .lookup(message.type(), message.version())
             .orElseThrow(
                 () ->
-                    new PermanentDispatchException(
+                    new UnknownTypeException(
                         "no local class for " + message.type() + " v" + message.version()));
     IntegrationEvent payload;
     try {

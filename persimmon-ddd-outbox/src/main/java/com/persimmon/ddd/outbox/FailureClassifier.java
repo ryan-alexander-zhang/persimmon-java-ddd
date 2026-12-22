@@ -7,7 +7,7 @@ import tools.jackson.core.JacksonException;
 public interface FailureClassifier {
   boolean isPermanent(Throwable error);
 
-  /** Unknown event types and unreadable payloads never get better; everything else is retried. */
+  /** Unreadable payloads, and types unknown past {@code unknown-type-wait}, never get better; everything else is retried. */
   FailureClassifier DEFAULT =
       error -> {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {

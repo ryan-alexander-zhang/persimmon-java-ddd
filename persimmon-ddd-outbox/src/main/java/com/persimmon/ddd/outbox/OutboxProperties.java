@@ -14,6 +14,8 @@ public record OutboxProperties(
     @DefaultValue("1") int workers,
     /* Attempts before a transient failure is dead-lettered. */
     @DefaultValue("10") int maxAttempts,
+    /* How long after it fell due a row this instance has no class for is left to instances that have one, before it is dead-lettered: longer than a rollout, old instances included, takes. */
+    @DefaultValue("15m") Duration unknownTypeWait,
     /* Pause between polls. */
     @DefaultValue("1s") Duration pollDelay,
     /* How long a claimed row stays invisible to other instances without renewal: the wait before another instance takes over the rows of one that died. The poller renews it while a row is delivered. Wall-clock time. */
