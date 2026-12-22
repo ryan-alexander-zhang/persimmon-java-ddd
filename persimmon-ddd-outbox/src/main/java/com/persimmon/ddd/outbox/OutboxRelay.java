@@ -157,7 +157,7 @@ public class OutboxRelay {
       long started = System.nanoTime();
       dispatch(message);
       metrics.dispatched(message.type(), Duration.ofNanos(System.nanoTime() - started));
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) { // an Error left to escape is never counted, so its row comes back for ever
       handleFailure(message, token, e);
       return;
     }
@@ -187,7 +187,7 @@ public class OutboxRelay {
     }
   }
 
-  private void handleFailure(OutboxMessage message, String token, RuntimeException error) {
+  private void handleFailure(OutboxMessage message, String token, Throwable error) {
     int attempts = message.attempts() + 1;
     OutboxStore.DeadLetterReason reason = null;
     if (failures.isPermanent(error)) {

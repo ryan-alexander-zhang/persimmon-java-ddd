@@ -175,23 +175,26 @@ public class InProcessOutboxDispatcher implements OutboxDispatcher {
             message.causationId(),
             payload);
     PayloadApplicationEvent<?> event = new PayloadApplicationEvent<>(this, envelope, envelopeType(delivered));
-    Map<String, RuntimeException> failed = new LinkedHashMap<>();
+    Map<String, Throwable> failed = new LinkedHashMap<>();
     for (Delivery delivery : deliveriesFor(delivered)) {
       try {
         onceUnderTenant(
             delivery.consumer(), message, () -> delivery.listeners().forEach(l -> l.onApplicationEvent(event)));
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | Error e) {
         failed.put(delivery.consumer(), e);
       }
     }
     if (failed.isEmpty()) {
       return;
     }
-    RuntimeException thrown =
+    Throwable thrown =
         failed.values().stream().filter(e -> !failures.isPermanent(e)).findFirst().orElse(failed.values().iterator().next());
     thrown.addSuppressed(new FailedContexts(failed.keySet()));
     failed.values().stream().filter(e -> e != thrown).forEach(thrown::addSuppressed);
-    throw thrown;
+    if (thrown instanceof Error error) {
+      throw error;
+    }
+    throw (RuntimeException) thrown;
   }
 
   /** Names the contexts whose listeners failed on this attempt; suppressed on the failure the attempt throws. */

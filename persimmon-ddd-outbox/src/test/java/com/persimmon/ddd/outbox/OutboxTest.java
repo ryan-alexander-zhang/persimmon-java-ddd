@@ -18,6 +18,7 @@ import com.persimmon.ddd.application.IntegrationEvents;
 import com.persimmon.ddd.application.ManagesOwnTransactions;
 import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.application.TenantId;
+import com.persimmon.ddd.outbox.billing.BillingAudit;
 import com.persimmon.ddd.outbox.billing.BillingListener;
 import com.persimmon.ddd.outbox.inventory.InventoryListener;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -83,6 +84,7 @@ public class OutboxTest {
     final List<Boolean> lookUpsHeldSomething = new ArrayList<>();
     RuntimeException failWith;
     RuntimeException lookUpFailsWith;
+    Error cancelFailsWith;
 
     @Bean
     CommandHandler<LookUpCharge, Void> lookUpHandler(TransactionTemplate own, IntegrationEvents events) {
@@ -99,6 +101,9 @@ public class OutboxTest {
 
     @Override
     public Void handle(CancelOrder command, CommandContext context) {
+      if (cancelFailsWith != null) {
+        throw cancelFailsWith;
+      }
       cancelled.add(context);
       tenants.add(TenantContext.effective());
       return null;
@@ -107,6 +112,11 @@ public class OutboxTest {
     @Bean
     BillingListener billing() {
       return new BillingListener();
+    }
+
+    @Bean
+    BillingAudit billingAudit() {
+      return new BillingAudit();
     }
 
     /** {@code @SpringBootTest} switches metrics off; the outbox gauges and counters need a registry. */
@@ -140,6 +150,7 @@ public class OutboxTest {
 
   @Autowired App app;
   @Autowired BillingListener billing;
+  @Autowired BillingAudit billingAudit;
   @Autowired InventoryListener inventory;
   @Autowired IntegrationEvents events;
   @Autowired CommandScheduler scheduler;
@@ -163,7 +174,9 @@ public class OutboxTest {
     app.cancelled.clear();
     app.lookUpsHeldSomething.clear();
     app.lookUpFailsWith = null;
+    app.cancelFailsWith = null;
     billing.invoiced.clear();
+    billingAudit.failWith = null;
     inventory.reserved.clear();
     inventory.failWith = null;
     inventory.conflictsLeft = 0;
@@ -292,6 +305,40 @@ public class OutboxTest {
     assertEquals("RETRIES_EXHAUSTED", dead.get("REASON"));
     assertEquals(3, dead.get("ATTEMPTS"));
     assertTrue(dead.get("LAST_ERROR").toString().contains("broker down"));
+  }
+
+  @Test
+  void anErrorIsAFailedAttemptToo() {
+    tx.executeWithoutResult(s -> scheduler.schedule(new CancelOrder("o-1"), Instant.now().minusSeconds(5), CommandContext.root("c"), "o-1"));
+    publish(new OrderPlaced("o-1", 1));
+    app.cancelFailsWith = new NoClassDefFoundError("com/example/Missing");
+    for (int attempt = 1; attempt <= 3; attempt++) {
+      assertEquals(1, relay.relay(), "the command alone; the event waits behind it");
+      jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    }
+    Map<String, Object> dead = row("persimmon_dead_letter", "id");
+    assertEquals("RETRIES_EXHAUSTED", dead.get("REASON"));
+    assertEquals(3, dead.get("ATTEMPTS"));
+    assertTrue(dead.get("LAST_ERROR").toString().contains("com/example/Missing"));
+
+    relay.relay();
+    assertEquals(1, app.received.size(), "its subject moves on");
+  }
+
+  @Test
+  void anErrorInOneContextNeverKeepsTheEventFromTheContextsAfterIt() {
+    publish(new OrderPlaced("o-1", 1));
+    billingAudit.failWith = new StackOverflowError();
+    relay.relay();
+    assertEquals(List.of("o-1"), inventory.reserved);
+    assertEquals(1, app.received.size());
+    assertEquals(1, row("persimmon_outbox", "id").get("ATTEMPTS"));
+
+    billingAudit.failWith = null;
+    jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    relay.relay();
+    assertEquals(List.of("o-1"), billing.invoiced, "the retry runs billing alone");
+    assertEquals(List.of("o-1"), inventory.reserved);
   }
 
   @Test
@@ -490,6 +537,56 @@ public class OutboxTest {
       poller.stop();
     }
     assertEquals(false, poller.isRunning());
+  }
+
+  /** The store, its {@code method} throwing an {@code Error} the first time; {@code calls} counts the times. */
+  private OutboxStore failingOnce(String method, AtomicInteger calls) {
+    return (OutboxStore) java.lang.reflect.Proxy.newProxyInstance(
+        getClass().getClassLoader(), new Class<?>[] {OutboxStore.class}, (proxy, called, args) -> {
+          if (called.getName().equals(method) && calls.incrementAndGet() == 1) {
+            throw new NoClassDefFoundError("com/example/Missing");
+          }
+          try {
+            return called.invoke(store, args);
+          } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause();
+          }
+        });
+  }
+
+  private OutboxRelay relayOver(OutboxStore other, OutboxProperties settings) {
+    return new OutboxRelay(
+        other, dispatcher, FailureClassifier.DEFAULT, new RetryBackoff(Duration.ofSeconds(1), Duration.ofMinutes(1)),
+        java.time.Clock.systemUTC(), settings, TraceContextCarrier.NOOP, outboxMetrics);
+  }
+
+  @Test
+  void aClaimThatFailsWithAnErrorDoesNotStopThePoller() throws Exception {
+    publish(new OrderPlaced("o-1", 1));
+    OutboxRelay flaky = relayOver(failingOnce("claim", new AtomicInteger()), properties);
+    OutboxAutoConfiguration.RelayPoller poller = new OutboxAutoConfiguration.RelayPoller(flaky, 1, 100, Duration.ofMillis(20));
+    poller.start();
+    try {
+      await(() -> app.received.size() == 1, "o-1 delivered by a later claim");
+    } finally {
+      poller.stop();
+    }
+  }
+
+  @Test
+  void aRenewalThatFailsWithAnErrorIsFollowedByTheNextOne() throws Exception {
+    OutboxProperties shortLease = new OutboxProperties(
+        properties.batchSize(), 1, properties.maxAttempts(), properties.pollDelay(), Duration.ofSeconds(3), properties.stuckAfter(),
+        properties.shutdownTimeout(), properties.retry(), properties.cleanup(), properties.routes());
+    AtomicInteger renewals = new AtomicInteger();
+    OutboxRelay flaky = relayOver(failingOnce("renew", renewals), shortLease);
+    OutboxAutoConfiguration.RelayPoller poller = new OutboxAutoConfiguration.RelayPoller(flaky, 1, 100, Duration.ofMillis(200));
+    poller.start();
+    try {
+      await(() -> renewals.get() >= 2, "a second renewal, or the rows held would lose their leases");
+    } finally {
+      poller.stop();
+    }
   }
 
   private static void await(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {
