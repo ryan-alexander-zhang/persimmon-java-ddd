@@ -52,6 +52,17 @@
       </snapshots>
     </repository>
   </repositories>
+  <!-- Again for plugins: Maven looks a plugin's own dependencies up here only, and maven-pmd-plugin
+       below depends on persimmon-ddd-pmd. -->
+  <pluginRepositories>
+    <pluginRepository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/ryan-alexander-zhang/persimmon-java-ddd</url>
+      <snapshots>
+        <enabled>true</enabled>
+      </snapshots>
+    </pluginRepository>
+  </pluginRepositories>
 
   <dependencyManagement>
     <dependencies>

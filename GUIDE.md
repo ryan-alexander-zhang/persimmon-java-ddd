@@ -801,8 +801,9 @@ Every name a convention rule matches is a property (`handlerTypes`, `caughtTypes
 `conflictTypes`, `listenerAnnotations`, `errorCodeTypes`, `codePattern`, `controllerAnnotations`,
 `failureStatuses`, `packagePattern`, `collectionTypes`). One deliberate case takes
 `@SuppressWarnings("PMD.RuleName")` with a comment saying why it is safe, such as a handler catching
-a read on another DataSource. An existing service adds the plugin block and the ruleset file from
-the scaffold; one with many findings may start with maven-pmd-plugin's `excludeFromFailureFile` as
+a read on another DataSource. An existing service adds the plugin block, the `<pluginRepositories>`
+block (Maven looks a plugin's dependencies up only there) and the ruleset file from the scaffold;
+one with many findings may start with maven-pmd-plugin's `excludeFromFailureFile` as
 a baseline and fail on new findings only. The rules are tested on the PMD that maven-pmd-plugin
 3.28.0 runs (7.17.0), and on 7.30.
 
