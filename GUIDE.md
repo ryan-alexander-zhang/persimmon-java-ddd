@@ -137,9 +137,13 @@ class MybatisOrders extends MybatisPlusAggregateRepository<Order, OrderRow> impl
 }
 ```
 
-`saveAggregate` writes every column itself, advances the version, and publishes the aggregate's
-domain events after the write. A stale version throws `ConcurrencyConflictException` (retried by
-the interceptor above, else a 409); a duplicate key throws `DuplicateEntityException`.
+`saveAggregate` writes every column itself, nulls included, advances the version, and publishes the
+aggregate's domain events after the write. A column's `@TableField` holds on the update as on the
+insert: its `typeHandler`, its `update` expression, its `fill`. A column the aggregate does not carry
+needs one of the two that keep an update from clearing it: `fill` (`created_at`, `updated_at`) or
+`updateStrategy = FieldStrategy.NEVER`. A stale version throws `ConcurrencyConflictException` (retried
+by the interceptor above, else a 409); a duplicate key, in the root's row or in one `saveChildren`
+writes, throws `DuplicateEntityException` (409).
 
 Each context owns its tables and migrations: `src/main/resources/db/migration/<context>/V<yyyyMMddNNN>__<what>.sql`.
 Spring Boot's Flyway runs them; `persimmon-ddd-flyway` then applies the framework's own tables

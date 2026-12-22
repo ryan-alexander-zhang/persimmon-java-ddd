@@ -73,10 +73,11 @@ it with `mvn test -f scaffold/pom.xml` after `mvn install` here.
 - One module. The row contract is `@TableName` + `@TableId` + `@Version Long`; no `VersionedRow`.
 - The repository writes `WHERE id = ? AND version = ?` and every mapped column itself, so the
   `OptimisticLockerInnerInterceptor` and the `ClearedColumns` reflection over update strategies
-  are gone, and so is the post-write check that the interceptor was installed.
+  are gone, and so is the post-write check that the interceptor was installed. A column's
+  `@TableField` (type handler, fill, update expression, `NEVER`) holds on that update too.
 - A stale version throws `ConcurrencyConflictException` and a duplicate key throws
   `DuplicateEntityException` directly; no translation interceptor in the command pipeline.
-- Tests run against H2 through the real mapper instead of a mocked `BaseMapper`.
+- Tests run against H2 and PostgreSQL through the real mapper instead of a mocked `BaseMapper`.
 
 ## Changes from `aipersimmon-ddd-cqrs-spring-boot-starter` + `id-spring-boot-starter` + `events-spring-boot-starter`
 
