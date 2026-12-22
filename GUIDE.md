@@ -197,9 +197,11 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   only while no outermost command of the request has committed (the first command the request's
   thread sends while no other runs; `RequestOutcome` records it). After one committed, any 5xx is 500
   `store.outcome-unknown` (a code has one status in every contract), as is a commit that failed once
-  its handler returned, so it may or may not have landed. A handler whose store fails after it made an
-  effect outside the store throws `OutcomeUnknownException` (persimmon-ddd-application): it is
-  answered 500 `store.outcome-unknown` whatever it wraps, a lost connection never making it a 503. A `ProblemCustomizer`
+  its handler returned, so it may or may not have landed. The transactions a `ManagesOwnTransactions`
+  command's handler opens do not count (ADR-141): only that handler knows what a repeat would meet,
+  so where one has committed and a 503 would mislead, it throws the exception below. A handler whose
+  store fails after it made an effect outside the store throws `OutcomeUnknownException`
+  (persimmon-ddd-application): it is answered 500 `store.outcome-unknown` whatever it wraps, a lost connection never making it a 503. A `ProblemCustomizer`
   bean adds properties or response headers to every problem detail, the ones Spring MVC writes and
   the ones persimmon filters write before MVC (idempotency answers carry `code`
   `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`, `.unavailable`).
@@ -608,10 +610,12 @@ to record before the call and one after), and inside them everything works as in
 transaction: repository saves, domain events published on save, `IntegrationEvents.publish`,
 `CommandScheduler.schedule`. A `ConcurrencyConflictException` is not retried by running the
 handler again (that would repeat the outside call); retry inside the handler's own transaction if
-it should be. Sent from inside another handler's transaction, the command joins that transaction,
-and the caller's connection stays held; send it from outside one. Scheduled, it holds no
-transaction either: the inbox is read before the handler and recorded after it returns, each in a
-short transaction, so a crash in between runs the handler again, which must be idempotent.
+it should be. When the store fails after one of these transactions committed, the request is still
+answered 503, "nothing was done", unless the handler throws `OutcomeUnknownException` (section 6).
+Sent from inside another handler's transaction, the command joins that transaction, and the caller's
+connection stays held; send it from outside one. Scheduled, it holds no transaction either: the
+inbox is read before the handler and recorded after it returns, each in a short transaction, so a
+crash in between runs the handler again, which must be idempotent.
 
 A saga is event handlers plus a deadline. The scaffold's `OrderPlacedHandler` schedules
 `CancelUnconfirmedOrder` for `ordering.confirmation-timeout` later; its handler checks the order is
