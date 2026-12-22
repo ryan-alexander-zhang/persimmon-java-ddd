@@ -19,7 +19,8 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
  * so a consumer binds its queue with {@code ordering.*}; a row without one stays in process. With
  * publisher confirms configured ({@code spring.rabbitmq.publisher-confirm-type=correlated}) the
  * send blocks until the broker confirms, so a nack or a slow broker is a relay failure with the
- * relay's retries.
+ * relay's retries; without them nothing says whether the broker took the message, and a row counts
+ * as sent once it is written to the connection.
  */
 public class RabbitOutboxDispatcher implements OutboxDispatcher {
   private final RabbitTemplate rabbit;
@@ -40,7 +41,7 @@ public class RabbitOutboxDispatcher implements OutboxDispatcher {
     }
     CorrelationData confirm = new CorrelationData(message.eventId());
     rabbit.send(message.destination(), message.type(), message(message), confirm);
-    if (!rabbit.isConfirmListener()) {
+    if (!rabbit.getConnectionFactory().isPublisherConfirms()) {
       return;
     }
     try {

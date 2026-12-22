@@ -548,9 +548,11 @@ CloudEvents-style records keyed by subject, the consumer side lists
 same inbox. Permanent failures (unknown type, unreadable payload) go to `<topic>.DLT`.
 
 With RabbitMQ instead, add `persimmon-ddd-rabbit`: the destination is a topic exchange, the
-routing key is the event type, and the consumer side binds its queue by pattern:
+routing key is the event type, and the consumer side binds its queue by pattern. The producer side
+turns publisher confirms on; without them a message the broker refuses or loses is marked sent:
 
 ```yaml
+spring.rabbitmq.publisher-confirm-type: correlated   # producer: the relay waits for the broker's confirm
 persimmon.ddd.rabbit.consumer:
   enabled: true
   bindings:
