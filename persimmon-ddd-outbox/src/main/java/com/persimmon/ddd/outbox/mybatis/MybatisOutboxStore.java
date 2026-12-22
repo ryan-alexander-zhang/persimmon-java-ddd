@@ -12,6 +12,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** The three tables behind the outbox. Column names are the SQL ones; see {@code persimmon/db/migration/outbox}. */
 public class MybatisOutboxStore implements OutboxStore {
+  /**
+   * {@code sent = FALSE}, in words no index answers to. With statistics from a quiet moment PostgreSQL
+   * expects next to no pending row, and would read all of them for the few it is given the ids of.
+   */
+  private static final String NOT_SENT = "CASE WHEN sent THEN 1 ELSE 0 END = 0";
+
   private final OutboxMapper outbox;
   private final DeadLetterMapper deadLetters;
   private final InboxMapper inbox;
@@ -44,7 +50,7 @@ public class MybatisOutboxStore implements OutboxStore {
         null,
         new UpdateWrapper<OutboxRecord>()
             .in("event_id", candidates)
-            .eq("sent", false)
+            .apply(NOT_SENT)
             .and(w -> w.isNull("lease_until").or().le("lease_until", leaseNow))
             .set("lease_token", token)
             .set("lease_until", leaseUntil));
@@ -65,7 +71,7 @@ public class MybatisOutboxStore implements OutboxStore {
     }
     outbox.update(
         null,
-        new UpdateWrapper<OutboxRecord>().in("lease_token", tokens).eq("sent", false).set("lease_until", leaseUntil));
+        new UpdateWrapper<OutboxRecord>().in("lease_token", tokens).set("lease_until", leaseUntil));
   }
 
   @Override
@@ -211,8 +217,9 @@ public class MybatisOutboxStore implements OutboxStore {
         new QueryWrapper<InboxRecord>().eq("consumer", consumer).eq("source", source).eq("message_key", messageKey));
   }
 
+  /** Unsent, with no need to say so: {@link #markSent} takes the token off. */
   private static UpdateWrapper<OutboxRecord> held(String eventId, String token) {
-    return new UpdateWrapper<OutboxRecord>().eq("event_id", eventId).eq("lease_token", token).eq("sent", false);
+    return new UpdateWrapper<OutboxRecord>().eq("event_id", eventId).eq("lease_token", token);
   }
 
   private static UpdateWrapper<OutboxRecord> unleased(UpdateWrapper<OutboxRecord> wrapper) {

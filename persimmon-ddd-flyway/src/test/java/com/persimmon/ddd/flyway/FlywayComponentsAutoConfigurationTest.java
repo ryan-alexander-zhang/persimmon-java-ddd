@@ -38,9 +38,9 @@ class FlywayComponentsAutoConfigurationTest {
             "widget"),
         tables);
     String applied = "SELECT COUNT(*) FROM \"flyway_schema_history_persimmon_outbox\" WHERE \"type\" = 'SQL' AND \"success\"";
-    assertEquals(1, jdbc.queryForObject(applied, Integer.class));
+    assertEquals(2, jdbc.queryForObject(applied, Integer.class));
     FlywayComponentsAutoConfiguration.migrateComponents(jdbc.getDataSource());
-    assertEquals(1, jdbc.queryForObject(applied, Integer.class), "a second run applies nothing");
+    assertEquals(2, jdbc.queryForObject(applied, Integer.class), "a second run applies nothing");
   }
 
   @Test

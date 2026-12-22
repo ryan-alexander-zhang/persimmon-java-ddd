@@ -694,6 +694,11 @@ Throughput: per instance, one claimer thread leases as many rows as there are id
 (`workers`, 1) and hands each to one, on threads of the relay's own, never the application's
 `@Scheduled` thread. Rows of one subject stay in order: none is leased while an older one of its
 subject is unsent, so two never run at once. Several instances lease disjoint rows the same way.
+What the relay reads per row does not grow with the number of rows due, thanks to the index 0.2.3
+adds (`V2__persimmon_outbox_pending.sql`); rows in backoff at the head of the queue are read past.
+On PostgreSQL, writes to `persimmon_outbox` wait while that migration scans the table: 0.2 s for 2
+million rows in memory, longer from disk. Where that is too long, create the index first with
+`CREATE INDEX CONCURRENTLY`, under the same name.
 
 Leases run on the wall clock, never on the application's `Clock` bean, so a test clock moved
 forward frees no row that is still being delivered. While a row is delivered its lease is renewed,
