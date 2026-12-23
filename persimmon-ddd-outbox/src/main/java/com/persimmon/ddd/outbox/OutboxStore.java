@@ -41,6 +41,9 @@ public interface OutboxStore {
   /** Counts the attempt, schedules the next one and drops the lease, only while {@code token} holds it. */
   boolean scheduleRetry(String eventId, String token, Instant nextAttemptAt);
 
+  /** Puts the row back until {@code until}, no attempt counted, and drops the lease, only while {@code token} holds it. */
+  boolean putBack(String eventId, String token, Instant until);
+
   /** Moves the row to the dead-letter table, only while {@code token} holds it; false if it does not. */
   boolean deadLetter(
       OutboxMessage message, String token, int attempts, DeadLetterReason reason, String lastError, Instant failedAt);

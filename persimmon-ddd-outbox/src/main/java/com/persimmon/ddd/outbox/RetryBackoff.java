@@ -13,6 +13,11 @@ public final class RetryBackoff {
     this.maxMillis = Math.max(baseMillis, max.toMillis());
   }
 
+  /** {@code wanted}, but no shorter than the first delay and no longer than the longest. */
+  public Duration clamp(Duration wanted) {
+    return Duration.ofMillis(Math.clamp(wanted.toMillis(), baseMillis, maxMillis));
+  }
+
   public Duration nextDelay(int attempts) {
     int exponent = Math.min(Math.max(0, attempts - 1), 40);
     long cap = Math.min(maxMillis, baseMillis << exponent);

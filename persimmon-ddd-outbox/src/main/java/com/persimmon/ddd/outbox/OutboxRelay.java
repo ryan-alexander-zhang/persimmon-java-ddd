@@ -13,11 +13,12 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 /**
- * Leases due rows and delivers each: dispatch it, then mark it sent, schedule a retry or
- * dead-letter it, each only while its lease is still this relay's. Several instances, and several
- * threads of one, lease at once and get disjoint rows, never two of one subject. Leases run on the
- * wall clock; while a row is held, {@link #renewLeases()} (the poller calls it) keeps its lease, so
- * only a dead instance's rows free themselves, once the lease runs out.
+ * Leases due rows and delivers each: dispatch it, then mark it sent, schedule a retry, leave it to
+ * an instance that knows its type or dead-letter it, each only while its lease is still this
+ * relay's. Several instances, and several threads of one, lease at once and get disjoint rows,
+ * never two of one subject. Leases run on the wall clock; while a row is held, {@link
+ * #renewLeases()} (the poller calls it) keeps its lease, so only a dead instance's rows free
+ * themselves, once the lease runs out.
  */
 public class OutboxRelay {
   private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
@@ -157,7 +158,10 @@ public class OutboxRelay {
       long started = System.nanoTime();
       dispatch(message);
       metrics.dispatched(message.type(), Duration.ofNanos(System.nanoTime() - started));
-    } catch (RuntimeException e) {
+    } catch (UnknownTypeException e) {
+      leaveToAnotherVersion(message, token, e);
+      return;
+    } catch (RuntimeException | Error e) { // an Error left to escape is never counted, so its row comes back for ever
       handleFailure(message, token, e);
       return;
     }
@@ -187,7 +191,31 @@ public class OutboxRelay {
     }
   }
 
-  private void handleFailure(OutboxMessage message, String token, RuntimeException error) {
+  /**
+   * During a rollout two versions share the table, and only the new one has a class for what it
+   * added. The row goes back for it to take, at first for a moment, then each time for as long again
+   * as it has waited; only past {@code unknown-type-wait} is this a failure like any other.
+   */
+  private void leaveToAnotherVersion(OutboxMessage message, String token, UnknownTypeException unknown) {
+    Instant now = clock.instant();
+    Duration waited = Duration.between(message.createdAt(), now);
+    if (waited.compareTo(properties.unknownTypeWait()) >= 0) {
+      handleFailure(message, token, unknown);
+      return;
+    }
+    Duration delay = backoff.clamp(waited);
+    if (!store.putBack(message.eventId(), token, now.plus(delay))) {
+      lostLease(message, "put back");
+      return;
+    }
+    metrics.retried(message.type());
+    log.warn(
+        "outbox row {} is left to an instance that knows its type: {}. Tried again in {}ms, dead-lettered once it"
+            + " has waited {}",
+        message.eventId(), unknown.getMessage(), delay.toMillis(), properties.unknownTypeWait());
+  }
+
+  private void handleFailure(OutboxMessage message, String token, Throwable error) {
     int attempts = message.attempts() + 1;
     OutboxStore.DeadLetterReason reason = null;
     if (failures.isPermanent(error)) {

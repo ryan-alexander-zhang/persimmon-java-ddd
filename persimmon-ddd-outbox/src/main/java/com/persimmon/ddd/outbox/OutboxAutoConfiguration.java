@@ -317,9 +317,11 @@ public class OutboxAutoConfiguration {
   /**
    * One claimer thread leases as many rows as there are idle workers and hands each to a worker of
    * its own, so a slow row holds one worker while the others keep delivering; a third thread renews
-   * the leases of the rows held. Its threads are its own, never the application's scheduler. On stop
-   * it claims no more and gives running rows {@code shutdownTimeout} to finish; a row still running
-   * after that is delivered again once its lease, no longer renewed, runs out.
+   * the leases of the rows held. Its threads are its own, never the application's scheduler, and
+   * nothing thrown on them ends their loops, an {@code Error} included: an instance whose claimer
+   * died would stop delivering without a word. On stop it claims no more and gives running rows
+   * {@code shutdownTimeout} to finish; a row still running after that is delivered again once its
+   * lease, no longer renewed, runs out.
    */
   public static class RelayPoller implements SmartLifecycle {
     private final OutboxRelay relay;
@@ -359,7 +361,7 @@ public class OutboxAutoConfiguration {
       renewer.scheduleWithFixedDelay(() -> {
         try {
           relay.renewLeases();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
           log.error("outbox lease renewal failed; the next one continues", e);
         }
       }, every, every, TimeUnit.MILLISECONDS);
@@ -403,7 +405,7 @@ public class OutboxAutoConfiguration {
           OutboxRelay.Claim claim = new OutboxRelay.Claim(null, List.of());
           try {
             claim = relay.claim(limit);
-          } catch (RuntimeException e) {
+          } catch (RuntimeException | Error e) {
             log.error("outbox claim failed; the next one continues", e);
           }
           idle.release(limit - claim.rows().size());
@@ -413,7 +415,7 @@ public class OutboxAutoConfiguration {
               pool.execute(() -> {
                 try {
                   relay.deliver(row, token);
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | Error e) {
                   log.error("outbox delivery of {} failed; delivered again after its lease", row.eventId(), e);
                 } finally {
                   idle.release();

@@ -137,9 +137,13 @@ class MybatisOrders extends MybatisPlusAggregateRepository<Order, OrderRow> impl
 }
 ```
 
-`saveAggregate` writes every column itself, advances the version, and publishes the aggregate's
-domain events after the write. A stale version throws `ConcurrencyConflictException` (retried by
-the interceptor above, else a 409); a duplicate key throws `DuplicateEntityException`.
+`saveAggregate` writes every column itself, nulls included, advances the version, and publishes the
+aggregate's domain events after the write. A column's `@TableField` holds on the update as on the
+insert: its `typeHandler`, its `update` expression, its `fill`. A column the aggregate does not carry
+needs one of the two that keep an update from clearing it: `fill` (`created_at`, `updated_at`) or
+`updateStrategy = FieldStrategy.NEVER`. A stale version throws `ConcurrencyConflictException` (retried
+by the interceptor above, else a 409); a duplicate key, in the root's row or in one `saveChildren`
+writes, throws `DuplicateEntityException` (409).
 
 Each context owns its tables and migrations: `src/main/resources/db/migration/<context>/V<yyyyMMddNNN>__<what>.sql`.
 Spring Boot's Flyway runs them; `persimmon-ddd-flyway` then applies the framework's own tables
@@ -193,9 +197,11 @@ ResponseEntity<Void> confirm(@PathVariable String id) {
   only while no outermost command of the request has committed (the first command the request's
   thread sends while no other runs; `RequestOutcome` records it). After one committed, any 5xx is 500
   `store.outcome-unknown` (a code has one status in every contract), as is a commit that failed once
-  its handler returned, so it may or may not have landed. A handler whose store fails after it made an
-  effect outside the store throws `OutcomeUnknownException` (persimmon-ddd-application): it is
-  answered 500 `store.outcome-unknown` whatever it wraps, a lost connection never making it a 503. A `ProblemCustomizer`
+  its handler returned, so it may or may not have landed. The transactions a `ManagesOwnTransactions`
+  command's handler opens do not count (ADR-141): only that handler knows what a repeat would meet,
+  so where one has committed and a 503 would mislead, it throws the exception below. A handler whose
+  store fails after it made an effect outside the store throws `OutcomeUnknownException`
+  (persimmon-ddd-application): it is answered 500 `store.outcome-unknown` whatever it wraps, a lost connection never making it a 503. A `ProblemCustomizer`
   bean adds properties or response headers to every problem detail, the ones Spring MVC writes and
   the ones persimmon filters write before MVC (idempotency answers carry `code`
   `idempotency.key-required`, `.key-too-long`, `.request-too-large`, `.in-progress`, `.result-unknown`, `.key-reused`, `.unavailable`).
@@ -544,9 +550,11 @@ CloudEvents-style records keyed by subject, the consumer side lists
 same inbox. Permanent failures (unknown type, unreadable payload) go to `<topic>.DLT`.
 
 With RabbitMQ instead, add `persimmon-ddd-rabbit`: the destination is a topic exchange, the
-routing key is the event type, and the consumer side binds its queue by pattern:
+routing key is the event type, and the consumer side binds its queue by pattern. The producer side
+turns publisher confirms on; without them a message the broker refuses or loses is marked sent:
 
 ```yaml
+spring.rabbitmq.publisher-confirm-type: correlated   # producer: the relay waits for the broker's confirm
 persimmon.ddd.rabbit.consumer:
   enabled: true
   bindings:
@@ -556,7 +564,11 @@ persimmon.ddd.rabbit.consumer:
 Rejected messages land in `<queue>.dlq`.
 
 **Evolving an event.** Bump `version` and add an `EventUpcaster<OldEvent, NewEvent>` bean on the
-consumer; old rows and old records are moved forward before delivery.
+consumer; old rows and old records are moved forward before delivery. The other way round cannot be:
+during a rollout an old instance also claims rows of the types and versions only the new one has. It
+puts such a row back, no attempt counted, for a new instance to take, and dead-letters it only
+`persimmon.ddd.outbox.unknown-type-wait` (15m) after it fell due. Set that longer than a rollout
+takes; later rows of the subject wait behind it.
 
 **Synchronous calls.** When a context needs an answer now, the provider publishes an interface
 and record DTOs in its `-api` module and implements them as a bean; the consumer injects the
@@ -598,10 +610,12 @@ to record before the call and one after), and inside them everything works as in
 transaction: repository saves, domain events published on save, `IntegrationEvents.publish`,
 `CommandScheduler.schedule`. A `ConcurrencyConflictException` is not retried by running the
 handler again (that would repeat the outside call); retry inside the handler's own transaction if
-it should be. Sent from inside another handler's transaction, the command joins that transaction,
-and the caller's connection stays held; send it from outside one. Scheduled, it holds no
-transaction either: the inbox is read before the handler and recorded after it returns, each in a
-short transaction, so a crash in between runs the handler again, which must be idempotent.
+it should be. When the store fails after one of these transactions committed, the request is still
+answered 503, "nothing was done", unless the handler throws `OutcomeUnknownException` (section 6).
+Sent from inside another handler's transaction, the command joins that transaction, and the caller's
+connection stays held; send it from outside one. Scheduled, it holds no transaction either: the
+inbox is read before the handler and recorded after it returns, each in a short transaction, so a
+crash in between runs the handler again, which must be idempotent.
 
 A saga is event handlers plus a deadline. The scaffold's `OrderPlacedHandler` schedules
 `CancelUnconfirmedOrder` for `ordering.confirmation-timeout` later; its handler checks the order is
@@ -642,6 +656,7 @@ Properties, with defaults:
 | `persimmon.ddd.outbox.stuck-after` | 5m | a delivery running longer is logged at WARN and counted in `persimmon.outbox.stuck`, once |
 | `persimmon.ddd.outbox.shutdown-timeout` | 30s | how long stopping waits for running rows; keep it under the pod's termination grace period, minus the rest of shutdown |
 | `persimmon.ddd.outbox.max-attempts` | 10 | transient failures before dead-lettering |
+| `persimmon.ddd.outbox.unknown-type-wait` | 15m | how long after it fell due a row this instance has no class for is left to an instance that has one, before it is dead-lettered; longer than a rollout takes, old instances included |
 | `persimmon.ddd.outbox.retry.base-backoff` / `max-backoff` | 1s / 1m | exponential with jitter |
 | `persimmon.ddd.outbox.cleanup.enabled` | false | purge sent rows and old inbox records |
 | `persimmon.ddd.outbox.cleanup.retention` / `inbox-retention` | 7d / 30d | inbox retention must exceed the broker's; a dead letter's inbox records stay until it is replayed or discarded |
@@ -679,6 +694,11 @@ Throughput: per instance, one claimer thread leases as many rows as there are id
 (`workers`, 1) and hands each to one, on threads of the relay's own, never the application's
 `@Scheduled` thread. Rows of one subject stay in order: none is leased while an older one of its
 subject is unsent, so two never run at once. Several instances lease disjoint rows the same way.
+What the relay reads per row does not grow with the number of rows due, thanks to the index 0.2.3
+adds (`V2__persimmon_outbox_pending.sql`); rows in backoff at the head of the queue are read past.
+On PostgreSQL, writes to `persimmon_outbox` wait while that migration scans the table: 0.2 s for 2
+million rows in memory, longer from disk. Where that is too long, create the index first with
+`CREATE INDEX CONCURRENTLY`, under the same name.
 
 Leases run on the wall clock, never on the application's `Clock` bean, so a test clock moved
 forward frees no row that is still being delivered. While a row is delivered its lease is renewed,
@@ -781,8 +801,9 @@ Every name a convention rule matches is a property (`handlerTypes`, `caughtTypes
 `conflictTypes`, `listenerAnnotations`, `errorCodeTypes`, `codePattern`, `controllerAnnotations`,
 `failureStatuses`, `packagePattern`, `collectionTypes`). One deliberate case takes
 `@SuppressWarnings("PMD.RuleName")` with a comment saying why it is safe, such as a handler catching
-a read on another DataSource. An existing service adds the plugin block and the ruleset file from
-the scaffold; one with many findings may start with maven-pmd-plugin's `excludeFromFailureFile` as
+a read on another DataSource. An existing service adds the plugin block, the `<pluginRepositories>`
+block (Maven looks a plugin's dependencies up only there) and the ruleset file from the scaffold;
+one with many findings may start with maven-pmd-plugin's `excludeFromFailureFile` as
 a baseline and fail on new findings only. The rules are tested on the PMD that maven-pmd-plugin
 3.28.0 runs (7.17.0), and on 7.30.
 
@@ -801,7 +822,8 @@ a baseline and fail on new findings only. The rules are tested on the PMD that m
 ## 13. Known limits
 
 - A scheduled command without `@CommandType` is stored under its class name; a rename strands
-  pending rows as permanent dead letters (replay after restoring the name).
+  pending rows, dead-lettered `unknown-type-wait` after they fall due (replay after restoring the
+  name).
 - A listener declared with `@EventListener(id = "...")` cannot be traced to its class; it is
   recorded under the deployable's name, not a context's.
 - A listener registered after the context started (lazy beans) takes part from the next delivery

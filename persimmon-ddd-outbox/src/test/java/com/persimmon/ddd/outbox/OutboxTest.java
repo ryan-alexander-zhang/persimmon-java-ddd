@@ -7,10 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.persimmon.ddd.application.Command;
+import com.persimmon.ddd.application.CommandBus;
 import com.persimmon.ddd.application.CommandContext;
 import com.persimmon.ddd.application.CommandHandler;
 import com.persimmon.ddd.application.CommandScheduler;
 import com.persimmon.ddd.application.CommandType;
+import com.persimmon.ddd.application.ContextNames;
 import com.persimmon.ddd.application.EventEnvelope;
 import com.persimmon.ddd.application.EventType;
 import com.persimmon.ddd.application.IntegrationEvent;
@@ -18,6 +20,7 @@ import com.persimmon.ddd.application.IntegrationEvents;
 import com.persimmon.ddd.application.ManagesOwnTransactions;
 import com.persimmon.ddd.application.TenantContext;
 import com.persimmon.ddd.application.TenantId;
+import com.persimmon.ddd.outbox.billing.BillingAudit;
 import com.persimmon.ddd.outbox.billing.BillingListener;
 import com.persimmon.ddd.outbox.inventory.InventoryListener;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -27,6 +30,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,11 +45,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest
 public class OutboxTest {
@@ -83,6 +89,7 @@ public class OutboxTest {
     final List<Boolean> lookUpsHeldSomething = new ArrayList<>();
     RuntimeException failWith;
     RuntimeException lookUpFailsWith;
+    Error cancelFailsWith;
 
     @Bean
     CommandHandler<LookUpCharge, Void> lookUpHandler(TransactionTemplate own, IntegrationEvents events) {
@@ -99,6 +106,9 @@ public class OutboxTest {
 
     @Override
     public Void handle(CancelOrder command, CommandContext context) {
+      if (cancelFailsWith != null) {
+        throw cancelFailsWith;
+      }
       cancelled.add(context);
       tenants.add(TenantContext.effective());
       return null;
@@ -107,6 +117,11 @@ public class OutboxTest {
     @Bean
     BillingListener billing() {
       return new BillingListener();
+    }
+
+    @Bean
+    BillingAudit billingAudit() {
+      return new BillingAudit();
     }
 
     /** {@code @SpringBootTest} switches metrics off; the outbox gauges and counters need a registry. */
@@ -140,6 +155,7 @@ public class OutboxTest {
 
   @Autowired App app;
   @Autowired BillingListener billing;
+  @Autowired BillingAudit billingAudit;
   @Autowired InventoryListener inventory;
   @Autowired IntegrationEvents events;
   @Autowired CommandScheduler scheduler;
@@ -152,6 +168,9 @@ public class OutboxTest {
   @Autowired OutboxDispatcher dispatcher;
   @Autowired OutboxProperties properties;
   @Autowired OutboxMetrics outboxMetrics;
+  @Autowired ApplicationContext application;
+  @Autowired ContextNames contexts;
+  @Autowired CommandBus commands;
 
   @BeforeEach
   void clean() {
@@ -163,7 +182,9 @@ public class OutboxTest {
     app.cancelled.clear();
     app.lookUpsHeldSomething.clear();
     app.lookUpFailsWith = null;
+    app.cancelFailsWith = null;
     billing.invoiced.clear();
+    billingAudit.failWith = null;
     inventory.reserved.clear();
     inventory.failWith = null;
     inventory.conflictsLeft = 0;
@@ -262,8 +283,63 @@ public class OutboxTest {
     jdbc.update("UPDATE persimmon_outbox SET type = 'com.example.Gone' WHERE payload LIKE '%o-1%'");
     jdbc.update("UPDATE persimmon_outbox SET type = ? WHERE payload LIKE '%o-2%'", CancelOrder.class.getName());
     relay.relay();
-    assertEquals("PERMANENT", row("persimmon_dead_letter", "id").get("REASON"));
     assertEquals(1, app.cancelled.size(), "a row written under the old class name before @CommandType still resolves");
+    assertEquals(0, count("persimmon_dead_letter"), "another version may have the class");
+
+    java.time.Clock wall = java.time.Clock.systemUTC();
+    assertEquals(1, relayOn(java.time.Clock.offset(wall, properties.unknownTypeWait()), wall).relay());
+    assertEquals("PERMANENT", row("persimmon_dead_letter", "id").get("REASON"), "none took it in time");
+  }
+
+  /** An instance of the version before {@code OrderPlaced} and {@code CancelOrder} existed, as one still runs while the next is rolled out. */
+  private OutboxRelay previousVersion(java.time.Clock clock) {
+    return new OutboxRelay(
+        store,
+        new InProcessOutboxDispatcher(
+            application, new JsonMapper(), (type, version) -> Optional.empty(), store, tx, clock, contexts,
+            new Upcasters(List.of()), commands, type -> Optional.empty()),
+        FailureClassifier.DEFAULT,
+        new RetryBackoff(properties.retry().baseBackoff(), properties.retry().maxBackoff()),
+        clock, properties, TraceContextCarrier.NOOP, outboxMetrics);
+  }
+
+  @Test
+  void whatThePreviousVersionHasNoClassForIsLeftToAnInstanceOfTheNext() {
+    publish(new OrderPlaced("o-1", 1));
+    tx.executeWithoutResult(s -> scheduler.schedule(new CancelOrder("o-2"), Instant.now().minusSeconds(1), CommandContext.root("c")));
+    assertEquals(2, previousVersion(java.time.Clock.systemUTC()).relay(), "the old instance claims both first");
+    assertEquals(0, count("persimmon_dead_letter"));
+    assertEquals(0, jdbc.queryForObject("SELECT MAX(attempts) FROM persimmon_outbox", Integer.class), "no attempt of the new one's is used up");
+
+    jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    assertEquals(2, relay.relay());
+    assertEquals(List.of(new OrderPlaced("o-1", 1)), app.received.stream().map(EventEnvelope::payload).toList());
+    assertEquals(1, app.cancelled.size());
+  }
+
+  @Test
+  void aRowOfAnUnknownTypeGoesBackForLongerEachTimeAndIsDeadLetteredOnceItHasWaitedLongEnough() {
+    publish(new OrderPlaced("o-1", 1));
+    MovableClock clock = new MovableClock(Instant.now().plusSeconds(10));
+    OutboxRelay old = previousVersion(clock);
+    assertEquals(1, old.relay());
+    clock.advance(Duration.ofSeconds(9));
+    assertEquals(0, old.relay(), "ten seconds after it was written it goes back for ten more");
+    clock.advance(Duration.ofSeconds(2));
+    assertEquals(1, old.relay());
+
+    clock.advance(Duration.ofMinutes(10));
+    assertEquals(1, old.relay());
+    clock.advance(Duration.ofSeconds(59));
+    assertEquals(0, old.relay());
+    clock.advance(Duration.ofSeconds(2));
+    assertEquals(1, old.relay(), "but never for longer than max-backoff");
+    assertEquals(0, count("persimmon_dead_letter"));
+
+    clock.advance(Duration.ofMinutes(5));
+    assertEquals(1, old.relay());
+    assertEquals("PERMANENT", row("persimmon_dead_letter", "id").get("REASON"));
+    assertEquals(0, count("persimmon_outbox"));
   }
 
   @Test
@@ -292,6 +368,40 @@ public class OutboxTest {
     assertEquals("RETRIES_EXHAUSTED", dead.get("REASON"));
     assertEquals(3, dead.get("ATTEMPTS"));
     assertTrue(dead.get("LAST_ERROR").toString().contains("broker down"));
+  }
+
+  @Test
+  void anErrorIsAFailedAttemptToo() {
+    tx.executeWithoutResult(s -> scheduler.schedule(new CancelOrder("o-1"), Instant.now().minusSeconds(5), CommandContext.root("c"), "o-1"));
+    publish(new OrderPlaced("o-1", 1));
+    app.cancelFailsWith = new NoClassDefFoundError("com/example/Missing");
+    for (int attempt = 1; attempt <= 3; attempt++) {
+      assertEquals(1, relay.relay(), "the command alone; the event waits behind it");
+      jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    }
+    Map<String, Object> dead = row("persimmon_dead_letter", "id");
+    assertEquals("RETRIES_EXHAUSTED", dead.get("REASON"));
+    assertEquals(3, dead.get("ATTEMPTS"));
+    assertTrue(dead.get("LAST_ERROR").toString().contains("com/example/Missing"));
+
+    relay.relay();
+    assertEquals(1, app.received.size(), "its subject moves on");
+  }
+
+  @Test
+  void anErrorInOneContextNeverKeepsTheEventFromTheContextsAfterIt() {
+    publish(new OrderPlaced("o-1", 1));
+    billingAudit.failWith = new StackOverflowError();
+    relay.relay();
+    assertEquals(List.of("o-1"), inventory.reserved);
+    assertEquals(1, app.received.size());
+    assertEquals(1, row("persimmon_outbox", "id").get("ATTEMPTS"));
+
+    billingAudit.failWith = null;
+    jdbc.update("UPDATE persimmon_outbox SET next_attempt_at = NULL");
+    relay.relay();
+    assertEquals(List.of("o-1"), billing.invoiced, "the retry runs billing alone");
+    assertEquals(List.of("o-1"), inventory.reserved);
   }
 
   @Test
@@ -490,6 +600,56 @@ public class OutboxTest {
       poller.stop();
     }
     assertEquals(false, poller.isRunning());
+  }
+
+  /** The store, its {@code method} throwing an {@code Error} the first time; {@code calls} counts the times. */
+  private OutboxStore failingOnce(String method, AtomicInteger calls) {
+    return (OutboxStore) java.lang.reflect.Proxy.newProxyInstance(
+        getClass().getClassLoader(), new Class<?>[] {OutboxStore.class}, (proxy, called, args) -> {
+          if (called.getName().equals(method) && calls.incrementAndGet() == 1) {
+            throw new NoClassDefFoundError("com/example/Missing");
+          }
+          try {
+            return called.invoke(store, args);
+          } catch (java.lang.reflect.InvocationTargetException e) {
+            throw e.getCause();
+          }
+        });
+  }
+
+  private OutboxRelay relayOver(OutboxStore other, OutboxProperties settings) {
+    return new OutboxRelay(
+        other, dispatcher, FailureClassifier.DEFAULT, new RetryBackoff(Duration.ofSeconds(1), Duration.ofMinutes(1)),
+        java.time.Clock.systemUTC(), settings, TraceContextCarrier.NOOP, outboxMetrics);
+  }
+
+  @Test
+  void aClaimThatFailsWithAnErrorDoesNotStopThePoller() throws Exception {
+    publish(new OrderPlaced("o-1", 1));
+    OutboxRelay flaky = relayOver(failingOnce("claim", new AtomicInteger()), properties);
+    OutboxAutoConfiguration.RelayPoller poller = new OutboxAutoConfiguration.RelayPoller(flaky, 1, 100, Duration.ofMillis(20));
+    poller.start();
+    try {
+      await(() -> app.received.size() == 1, "o-1 delivered by a later claim");
+    } finally {
+      poller.stop();
+    }
+  }
+
+  @Test
+  void aRenewalThatFailsWithAnErrorIsFollowedByTheNextOne() throws Exception {
+    OutboxProperties shortLease = new OutboxProperties(
+        properties.batchSize(), 1, properties.maxAttempts(), properties.unknownTypeWait(), properties.pollDelay(), Duration.ofSeconds(3),
+        properties.stuckAfter(), properties.shutdownTimeout(), properties.retry(), properties.cleanup(), properties.routes());
+    AtomicInteger renewals = new AtomicInteger();
+    OutboxRelay flaky = relayOver(failingOnce("renew", renewals), shortLease);
+    OutboxAutoConfiguration.RelayPoller poller = new OutboxAutoConfiguration.RelayPoller(flaky, 1, 100, Duration.ofMillis(200));
+    poller.start();
+    try {
+      await(() -> renewals.get() >= 2, "a second renewal, or the rows held would lose their leases");
+    } finally {
+      poller.stop();
+    }
   }
 
   private static void await(java.util.function.BooleanSupplier condition, String what) throws InterruptedException {

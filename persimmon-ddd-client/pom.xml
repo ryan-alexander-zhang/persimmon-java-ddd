@@ -14,7 +14,7 @@
   -->
   <groupId>com.persimmon.ddd</groupId>
   <artifactId>persimmon-ddd-client</artifactId>
-  <version>0.2.2-SNAPSHOT</version>
+  <version>0.2.4-SNAPSHOT</version>
   <name>persimmon-ddd-client</name>
   <description>Client core for Spring Boot 4 services calling a persimmon-ddd-web service</description>
   <url>https://github.com/ryan-alexander-zhang/persimmon-java-ddd</url>

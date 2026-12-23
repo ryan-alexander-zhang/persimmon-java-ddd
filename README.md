@@ -73,10 +73,11 @@ it with `mvn test -f scaffold/pom.xml` after `mvn install` here.
 - One module. The row contract is `@TableName` + `@TableId` + `@Version Long`; no `VersionedRow`.
 - The repository writes `WHERE id = ? AND version = ?` and every mapped column itself, so the
   `OptimisticLockerInnerInterceptor` and the `ClearedColumns` reflection over update strategies
-  are gone, and so is the post-write check that the interceptor was installed.
+  are gone, and so is the post-write check that the interceptor was installed. A column's
+  `@TableField` (type handler, fill, update expression, `NEVER`) holds on that update too.
 - A stale version throws `ConcurrencyConflictException` and a duplicate key throws
   `DuplicateEntityException` directly; no translation interceptor in the command pipeline.
-- Tests run against H2 through the real mapper instead of a mocked `BaseMapper`.
+- Tests run against H2 and PostgreSQL through the real mapper instead of a mocked `BaseMapper`.
 
 ## Changes from `aipersimmon-ddd-cqrs-spring-boot-starter` + `id-spring-boot-starter` + `events-spring-boot-starter`
 
@@ -200,7 +201,8 @@ A tag must name the pom version without `-SNAPSHOT` (`0.1.0-SNAPSHOT` releases a
 the workflow refuses it; after the release, bump the pom to the next `-SNAPSHOT`.
 GitHub Packages needs a token even to read, so a consumer puts a server with id `github`
 (username + a PAT with `read:packages`) in `~/.m2/settings.xml` and the repository above in its
-pom; `scaffold/pom.xml` shows both. `persimmon new` writes a project that is already set up so.
+pom, under `<repositories>` and, for `persimmon-ddd-pmd`, under `<pluginRepositories>` too;
+`scaffold/pom.xml` shows both. `persimmon new` writes a project that is already set up so.
 
 ## Build
 

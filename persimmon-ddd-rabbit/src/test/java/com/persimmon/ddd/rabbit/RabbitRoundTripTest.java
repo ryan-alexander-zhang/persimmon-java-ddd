@@ -26,6 +26,7 @@ import org.springframework.amqp.core.Declarables;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +36,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -63,6 +65,14 @@ class RabbitRoundTripTest {
     }
   }
 
+  @EventType(context = "billing", name = "InvoiceIssued", version = 1)
+  record InvoiceIssued(String invoiceId) implements IntegrationEvent {
+    @Override
+    public String subject() {
+      return invoiceId;
+    }
+  }
+
   @SpringBootConfiguration
   @EnableAutoConfiguration
   static class App {
@@ -81,6 +91,13 @@ class RabbitRoundTripTest {
       return new Declarables(probe, BindingBuilder.bind(probe).to(new TopicExchange("ordering.events", true, false)).with("#"));
     }
 
+    /** A queue that takes one message and makes the broker refuse the next. */
+    @Bean
+    Declarables full() {
+      Queue full = QueueBuilder.durable("full").maxLength(1L).overflow(QueueBuilder.Overflow.rejectPublish).build();
+      return new Declarables(full, BindingBuilder.bind(full).to(new TopicExchange("billing.events", true, false)).with("#"));
+    }
+
     @EventListener
     void on(EventEnvelope<OrderConfirmed> envelope) {
       received.add(envelope);
@@ -93,6 +110,7 @@ class RabbitRoundTripTest {
   @Autowired OutboxRelay relay;
   @Autowired TransactionTemplate tx;
   @Autowired RabbitTemplate rabbit;
+  @Autowired JdbcTemplate jdbc;
 
   private static String header(Message m, String name) {
     Object value = m.getMessageProperties().getHeader(name);
@@ -157,6 +175,28 @@ class RabbitRoundTripTest {
     assertEquals("evt-m", header(dead, Headers.ID));
     assertNull(rabbit.receive("inventory.dlq", 1_000), "the unknown type is skipped, not dead-lettered");
     assertEquals(before + 1, app.received.size());
+  }
+
+  @Test
+  void anEventTheBrokerRefusesIsNotSentAndGoesOutOnceItAcceptsIt() throws Exception {
+    tx.executeWithoutResult(s -> events.publish(new InvoiceIssued("i-1"), CommandContext.root("cmd-2")));
+    relay.relay();
+    assertEquals("sent, 0 attempts", invoice("i-1"));
+
+    tx.executeWithoutResult(s -> events.publish(new InvoiceIssued("i-2"), CommandContext.root("cmd-3")));
+    relay.relay();
+    assertEquals("unsent, 1 attempts", invoice("i-2"), "the queue was full, so the broker refused it");
+
+    assertEquals("i-1", header(rabbit.receive("full", 10_000), Headers.SUBJECT));
+    Thread.sleep(1_100); // the first retry's backoff
+    relay.relay();
+    assertEquals("sent, 1 attempts", invoice("i-2"));
+    assertEquals("i-2", header(rabbit.receive("full", 10_000), Headers.SUBJECT));
+  }
+
+  private String invoice(String id) {
+    return jdbc.queryForObject("SELECT sent, attempts FROM persimmon_outbox WHERE subject = ?",
+        (row, i) -> (row.getBoolean(1) ? "sent, " : "unsent, ") + row.getInt(2) + " attempts", id);
   }
 
   private void awaitReceived(int n) throws InterruptedException {
